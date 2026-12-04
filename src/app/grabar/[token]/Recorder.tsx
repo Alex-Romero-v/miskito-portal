@@ -1,17 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { get as idbGet, set as idbSet } from "idb-keyval";
 import { STRINGS } from "@/lib/strings.es";
-import { ensureWebmDuration } from "@/lib/webmDuration";
-import {
-  enqueueRecording,
-  getQueue,
-  getSentHistory,
-  processQueueSerial,
-  type QueuedRecording,
-  type SentRecordSummary,
-} from "@/lib/offlineQueue";
+import type { QueuedRecording, SentRecordSummary } from "@/lib/offlineQueue";
 
 export interface PromptItem {
   id: string;
@@ -115,6 +106,7 @@ export default function Recorder({
   const currentPrompt = promptsList[currentIdx] ?? null;
 
   const refreshQueueState = useCallback(async () => {
+    const { getQueue, getSentHistory } = await import("@/lib/offlineQueue");
     const [q, s] = await Promise.all([getQueue(), getSentHistory()]);
     setQueue(q);
     setSentHistory(s);
@@ -123,6 +115,7 @@ export default function Recorder({
   const syncQueue = useCallback(
     async (force = false) => {
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      const { getQueue, processQueueSerial } = await import("@/lib/offlineQueue");
       const current = await getQueue();
       if (current.length === 0) return;
       setIsSyncing(true);
@@ -199,6 +192,7 @@ export default function Recorder({
         // Ignorar errores de almacenamiento
       }
 
+      const { get: idbGet, set: idbSet } = await import("idb-keyval");
       if (initialPrompts.length > 0) {
         await idbSet(PROMPTS_CACHE_KEY_PREFIX + token, initialPrompts).catch(() => {});
       } else {
@@ -385,6 +379,7 @@ export default function Recorder({
       recorder.onstop = async () => {
         const durationMs = Math.min(maxMs, Math.max(100, Date.now() - startTimeRef.current));
         const rawBlob = new Blob(chunksRef.current, { type: mime });
+        const { ensureWebmDuration } = await import("@/lib/webmDuration");
         const fixedBlob = await ensureWebmDuration(rawBlob, durationMs);
         const baseMime = mime.split(";")[0] || "audio/webm";
 
@@ -490,6 +485,7 @@ export default function Recorder({
     const textMi = mode === "guided" ? currentPrompt?.text_mi ?? "" : freeMi.trim();
     const promptId = mode === "guided" ? currentPrompt?.id ?? null : null;
 
+    const { enqueueRecording } = await import("@/lib/offlineQueue");
     await enqueueRecording({
       client_uuid: crypto.randomUUID(),
       token,
