@@ -94,11 +94,12 @@ export async function POST(req: NextRequest) {
   }
 
   if (link.maxRecordings !== null) {
-    const [{ value: recCount }] = await db
+    const recCountRows = await db
       .select({ value: count() })
       .from(recordings)
       .innerJoin(contributors, eq(recordings.contributorId, contributors.id))
       .where(eq(contributors.inviteLinkId, link.id));
+    const recCount = recCountRows[0]?.value ?? 0;
     if (Number(recCount) >= link.maxRecordings) {
       return NextResponse.json(
         { error: "link_quota_reached" },

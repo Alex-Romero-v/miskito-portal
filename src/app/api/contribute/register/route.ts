@@ -66,10 +66,11 @@ export async function POST(req: NextRequest) {
   }
 
   if (link.maxContributors !== null) {
-    const [{ value: currentCount }] = await db
+    const countRows = await db
       .select({ value: count() })
       .from(contributors)
       .where(eq(contributors.inviteLinkId, link.id));
+    const currentCount = countRows[0]?.value ?? 0;
     if (Number(currentCount) >= link.maxContributors) {
       return NextResponse.json(
         { error: "link_quota_reached" },

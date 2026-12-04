@@ -15,10 +15,10 @@ export default async function AdminDashboardPage() {
 
   const db = getDb();
   const [
-    [{ value: coveredPrompts }],
-    [{ value: pendingCount }],
-    [{ value: approvedCount }],
-    [{ value: purgeReadyCount }],
+    coveredPromptsRows,
+    pendingRows,
+    approvedRows,
+    purgeReadyRows,
     unitStats,
   ] = await Promise.all([
     db
@@ -50,6 +50,11 @@ export default async function AdminDashboardPage() {
       .where(eq(prompts.isActive, true))
       .groupBy(prompts.unitId),
   ]);
+
+  const coveredPrompts = coveredPromptsRows[0]?.value ?? 0;
+  const pendingCount = pendingRows[0]?.value ?? 0;
+  const approvedCount = approvedRows[0]?.value ?? 0;
+  const purgeReadyCount = purgeReadyRows[0]?.value ?? 0;
 
   const kpis = [
     {

@@ -1,4 +1,3 @@
-import { redirect } from "next/navigation";
 import { getAdminSession } from "@/lib/auth";
 import AdminNav from "./AdminNav";
 
