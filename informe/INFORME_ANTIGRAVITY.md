@@ -110,3 +110,38 @@ Guardadas en `informe/capturas/`:
 2. **CORS en Cloudflare R2:** La subida directa desde el navegador (`upload-url`) fallará en producción si no se aplica `tools/r2-cors.json` con el `APP_ORIGIN` exacto del dominio en Vercel.
 3. **Secretos y rotación:** Asegurar que `SESSION_SECRET`, `RATE_LIMIT_SALT` y `TOTP_ENCRYPTION_KEY` sean valores aleatorios independientes de 32 bytes en base64 en Vercel, y que `ADMIN_BOOTSTRAP_EMAIL` / `ADMIN_BOOTSTRAP_PASSWORD` solo se usen localmente al ejecutar `npm run seed:admin`.
 4. **Purga irreversible de audios:** `purge-raw` elimina permanentemente los audios originales en R2; conviene validar primero con `npm run purge:dry-run` sobre una copia o entorno de staging antes de usarlo en producción.
+
+---
+
+## 8. Encargo 2: Aligerar `/grabar/[token]`
+
+### Objetivo y límite del runtime base
+El objetivo era reducir el JS gzip de primera carga (First Load) de `/grabar/[token]` a `<= 70 KB` sin romper funcionalidad ni diseño.
+
+En `next build`, el bloque `First Load JS shared by all` (runtime base de **Next.js 15.5.29 + React 19.0.0** presente incluso en `/_not-found` y `/manifest.webmanifest`) pesa por sí solo **103 kB** (`chunks/255-...js`: 46.6 kB + `chunks/4bd1b696-...js`: 54.2 kB + 2.03 kB otros). Por tanto, ningún código de aplicación dentro de Next.js 15 App Router puede bajar de ~103 KB gzip totales sin sustituir el framework. Se redujo el JS específico de la ruta al mínimo posible manteniendo intactos el diseño Apple y toda la funcionalidad.
+
+### Cambios realizados (1 commit por cambio)
+1. **`d826b65` — `perf(recorder): lazy-load idb-keyval, webmDuration, and offlineQueue`**
+   - Se reemplazaron las importaciones estáticas de `idb-keyval`, `@/lib/webmDuration` y `@/lib/offlineQueue` en `src/app/grabar/[token]/Recorder.tsx` por `import()` dinámicos, cargándolos solo cuando se inicializa la caché, al detener una grabación o al gestionar la cola sin conexión.
+   - JS específico de ruta en `next build`: `8.36 kB` → **`6.75 kB`** (`First Load JS`: `111 kB` → `110 kB`).
+2. **`f7526c6` — `perf(recorder): split RecorderWorkspace via next/dynamic`**
+   - Se dividió `Recorder.tsx` en una cáscara mínima de bienvenida y consentimiento, extrayendo el grabador (`MediaRecorder`, `AudioContext`, medidor de nivel, reproductor, aporte libre, hoja de cola sin conexión y pantalla final) a `src/app/grabar/[token]/RecorderWorkspace.tsx` cargado mediante `next/dynamic(..., { ssr: false })` únicamente tras aceptar el consentimiento o detectar identidad previa en `localStorage`.
+   - JS específico de ruta en `next build`: `6.75 kB` → **`3.79 kB`** (`First Load JS`: `110 kB` → `107 kB`, reducción del **54.7 %** en JS propio de la ruta).
+
+### Comparativa antes / después (medición real en Chromium + `next start`)
+
+| Ruta | Métrica | Antes | Después | Diferencia |
+| --- | --- | ---: | ---: | ---: |
+| `/grabar/tkn_DEMO_VALIDO` | JS total transferido (gzip) | 111,362 B (~108.8 KB) | **106,888 B (~104.4 KB)** | **-4,474 B (-4.0 %)** |
+| `/grabar/tkn_DEMO_VALIDO` | JS propio de ruta (`next build`) | 8.36 kB | **3.79 kB** | **-4.57 kB (-54.7 %)** |
+| `/grabar/tkn_DEMO_VALIDO` | CSS total transferido (gzip) | 3,251 B (~3.17 KB) | **3,251 B (~3.17 KB)** | 0 B |
+| `/admin` | JS total transferido (gzip) | 107,364 B (~104.8 KB) | **107,472 B (~105.0 KB)** | +108 B (variación de hash/chunk) |
+| `/admin` | JS propio de ruta (`next build`) | 162 B | **162 B** | 0 B |
+| `/admin` | CSS total transferido (gzip) | 3,251 B (~3.17 KB) | **3,251 B (~3.17 KB)** | 0 B |
+
+### Verificación tras Encargo 2
+- `npm run typecheck`: **0 errores**.
+- `npm run lint`: **0 warnings, 0 errores**.
+- `npm run build`: **éxito**.
+- `npm test` (Vitest): **5/5 archivos, 10/10 pruebas aprobadas**.
+- `npm run test:e2e` (Playwright): **4/4 pruebas aprobadas**.
