@@ -1,0 +1,128 @@
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { and, count, eq, isNotNull, sql } from "drizzle-orm";
+import { getAdminSession } from "@/lib/auth";
+import { getDb } from "@/lib/db";
+import { prompts, recordings } from "@/lib/schema";
+
+export const dynamic = "force-dynamic";
+
+export default async function AdminDashboardPage() {
+  const session = await getAdminSession();
+  if (!session) {
+    redirect("/admin/login");
+  }
+
+  const db = getDb();
+  const [
+    [{ value: coveredPrompts }],
+    [{ value: pendingCount }],
+    [{ value: approvedCount }],
+    [{ value: purgeReadyCount }],
+    unitStats,
+  ] = await Promise.all([
+    db
+      .select({ value: sql<number>`count(distinct ${recordings.promptId})::int` })
+      .from(recordings)
+      .where(isNotNull(recordings.promptId)),
+    db
+      .select({ value: count() })
+      .from(recordings)
+      .where(eq(recordings.status, "pending")),
+    db
+      .select({ value: count() })
+      .from(recordings)
+      .where(eq(recordings.status, "approved_raw")),
+    db
+      .select({ value: count() })
+      .from(recordings)
+      .where(
+        and(eq(recordings.status, "anonymized"), isNotNull(recordings.rawMiKey))
+      ),
+    db
+      .select({
+        unit_id: prompts.unitId,
+        total_prompts: sql<number>`count(distinct ${prompts.id})::int`,
+        recorded_prompts: sql<number>`count(distinct ${recordings.promptId})::int`,
+      })
+      .from(prompts)
+      .leftJoin(recordings, eq(recordings.promptId, prompts.id))
+      .where(eq(prompts.isActive, true))
+      .groupBy(prompts.unitId),
+  ]);
+
+  const kpis = [
+    {
+      label: "Frases cubiertas",
+      value: Number(coveredPrompts),
+      href: "/admin/revisar?status=approved_raw",
+    },
+    {
+      label: "Pendientes de revisión",
+      value: Number(pendingCount),
+      href: "/admin/revisar?status=pending",
+    },
+    {
+      label: "Aprobadas para anonimización",
+      value: Number(approvedCount),
+      href: "/admin/exportar",
+    },
+    {
+      label: "Crudos listos para purga",
+      value: Number(purgeReadyCount),
+      href: "/admin/privacidad",
+    },
+  ];
+
+  return (
+    <section className="section-block">
+      <p className="eyebrow">Panel general.</p>
+      <h1 className="h2">Estado de la recopilación</h1>
+
+      <div className="kpi-grid mt-6">
+        {kpis.map((k) => (
+          <Link key={k.label} href={k.href} className="card kpi-card">
+            <span className="kpi-num">{k.value}</span>
+            <span className="kpi-label">{k.label}</span>
+          </Link>
+        ))}
+      </div>
+
+      <p className="lead mt-6">
+        Los audios originales solo se conservan hasta que se anonimizan.
+      </p>
+
+      <div className="card mt-6">
+        <h2 className="h3">Cobertura por unidad</h2>
+        {unitStats.length === 0 ? (
+          <p className="small-copy mt-2">Sin unidades activas todavía.</p>
+        ) : (
+          <div className="unit-list mt-4">
+            {unitStats.map((u) => {
+              const ratio =
+                u.total_prompts > 0
+                  ? Math.min(1, u.recorded_prompts / u.total_prompts)
+                  : 0;
+              return (
+                <div key={u.unit_id} className="unit-row">
+                  <div className="row-between">
+                    <strong>{u.unit_id}</strong>
+                    <span className="small-copy">
+                      {u.recorded_prompts} / {u.total_prompts}
+                    </span>
+                  </div>
+                  <div className="progress-track mt-2" aria-hidden="true">
+                    <div
+                      className="progress-fill"
+                      style={{ transform: `scaleX(${ratio})` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

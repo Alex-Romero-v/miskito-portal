@@ -1,0 +1,6 @@
+id,unit_id,order_index,text_es,text_mi,literal_gloss,grammar_note,phonetic_hint,conflict_group_id,target_takes
+ej_001,unidad_ejemplo,1,EJEMPLO — NO USAR: Saludo de prueba 1,EJEMPLO — NO USAR: [Frase miskito de relleno 1],glosa-ejemplo-1,Nota gramatical de prueba 1,Pista fonética de prueba 1,,2
+ej_002,unidad_ejemplo,2,EJEMPLO — NO USAR: Saludo de prueba 2,EJEMPLO — NO USAR: [Frase miskito de relleno 2],glosa-ejemplo-2,Nota gramatical de prueba 2,Pista fonética de prueba 2,,2
+ej_003,unidad_ejemplo,3,EJEMPLO — NO USAR: Pregunta de prueba 3,EJEMPLO — NO USAR: [Frase miskito de relleno 3],glosa-ejemplo-3,Nota gramatical de prueba 3,Pista fonética de prueba 3,grp_ej,1
+ej_004,unidad_ejemplo,4,EJEMPLO — NO USAR: Respuesta de prueba 4,EJEMPLO — NO USAR: [Frase miskito de relleno 4],glosa-ejemplo-4,Nota gramatical de prueba 4,Pista fonética de prueba 4,grp_ej,1
+ej_005,unidad_ejemplo,5,EJEMPLO — NO USAR: Despedida de prueba 5,EJEMPLO — NO USAR: [Frase miskito de relleno 5],glosa-ejemplo-5,Nota gramatical de prueba 5,Pista fonética de prueba 5,,1

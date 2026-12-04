@@ -1,0 +1,79 @@
+import { NextRequest, NextResponse } from "next/server";
+import { and, asc, eq, notInArray } from "drizzle-orm";
+import { getDb } from "@/lib/db";
+import { inviteLinks, prompts, recordings } from "@/lib/schema";
+import { constantTimeEqual } from "@/lib/auth";
+import { MAX_AUDIO_BYTES, MAX_AUDIO_MS } from "@/lib/validate";
+
+export async function GET(req: NextRequest) {
+  const token = req.nextUrl.searchParams.get("token")?.trim() ?? "";
+  const contributorId = req.nextUrl.searchParams.get("contributor_id")?.trim() ?? "";
+
+  if (token.length < 6 || token.length > 64) {
+    return NextResponse.json(
+      { error: "not_found" },
+      { status: 404, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  const db = getDb();
+  const rows = await db
+    .select()
+    .from(inviteLinks)
+    .where(eq(inviteLinks.token, token))
+    .limit(1);
+
+  const link = rows[0];
+  if (
+    !link ||
+    !constantTimeEqual(link.token, token) ||
+    !link.isActive ||
+    (link.expiresAt && link.expiresAt.getTime() <= Date.now())
+  ) {
+    return NextResponse.json(
+      { error: "not_found" },
+      { status: 404, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  let excludedPromptIds: string[] = [];
+  if (/^[0-9a-f-]{36}$/i.test(contributorId)) {
+    const done = await db
+      .select({ promptId: recordings.promptId })
+      .from(recordings)
+      .where(eq(recordings.contributorId, contributorId));
+    excludedPromptIds = done
+      .map((r) => r.promptId)
+      .filter((id): id is string => Boolean(id));
+  }
+
+  const queue = await db
+    .select({
+      id: prompts.id,
+      unit_id: prompts.unitId,
+      order_index: prompts.orderIndex,
+      text_es: prompts.textEs,
+      text_mi: prompts.textMi,
+      phonetic_hint: prompts.phoneticHint,
+    })
+    .from(prompts)
+    .where(
+      excludedPromptIds.length > 0
+        ? and(eq(prompts.isActive, true), notInArray(prompts.id, excludedPromptIds))
+        : eq(prompts.isActive, true)
+    )
+    .orderBy(asc(prompts.orderIndex), asc(prompts.id))
+    .limit(40);
+
+  return NextResponse.json(
+    {
+      link_label: link.label,
+      prompts: queue,
+      limits: {
+        max_bytes: MAX_AUDIO_BYTES,
+        max_ms: MAX_AUDIO_MS,
+      },
+    },
+    { headers: { "Cache-Control": "no-store" } }
+  );
+}

@@ -1,0 +1,123 @@
+import { z } from "zod";
+
+export const MAX_AUDIO_BYTES = 768_000; // 750 KB
+export const MAX_AUDIO_MS = 15_500; // 15 s + tolerancia de 0.5 s
+export const MIN_AUDIO_MS = 300;
+
+export const ALLOWED_AUDIO_MIMES = [
+  "audio/webm",
+  "audio/mp4",
+  "audio/ogg",
+  "audio/mpeg",
+  "audio/wav",
+] as const;
+
+export function normalizeAudioMime(rawMime: string): string | null {
+  const base = rawMime.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (base === "audio/x-m4a") return "audio/mp4";
+  if (base === "audio/x-wav") return "audio/wav";
+  if ((ALLOWED_AUDIO_MIMES as readonly string[]).includes(base)) {
+    return base;
+  }
+  return null;
+}
+
+export const registerSchema = z.object({
+  token: z.string().min(6).max(64),
+  consent_given: z.literal(true),
+  dialect_region: z
+    .enum(["wangki", "tasba_pri", "litoral", "urbano", "no_indicar"])
+    .optional(),
+});
+
+export const uploadUrlSchema = z.object({
+  token: z.string().min(6).max(64),
+  contributor_id: z.string().uuid(),
+  client_uuid: z.string().uuid(),
+  mime: z.string().min(5).max(80),
+  bytes: z.number().int().min(100).max(MAX_AUDIO_BYTES),
+  ms: z.number().int().min(MIN_AUDIO_MS).max(MAX_AUDIO_MS),
+});
+
+export const confirmRecordingSchema = z.object({
+  token: z.string().min(6).max(64),
+  contributor_id: z.string().uuid(),
+  client_uuid: z.string().uuid(),
+  prompt_id: z.string().min(1).max(80).nullable(),
+  source_type: z.enum(["guided", "community_submission"]),
+  text_es: z.string().trim().min(1).max(200),
+  text_mi: z.string().trim().min(1).max(200),
+  raw_mi_key: z.string().regex(/^raw_mi\/\d{4}\/\d{2}\/[0-9a-f-]{36}\.[a-z0-9]{2,4}$/i),
+  mime: z.string().min(5).max(80),
+  bytes: z.number().int().min(100).max(MAX_AUDIO_BYTES),
+  ms: z.number().int().min(MIN_AUDIO_MS).max(MAX_AUDIO_MS),
+});
+
+export const loginSchema = z.object({
+  email: z.string().trim().email().max(200),
+  password: z.string().min(8).max(200),
+  totp: z.string().trim().regex(/^\d{6}$/).optional(),
+});
+
+export const patchRecordingSchema = z.object({
+  status: z.enum(["pending", "approved_raw", "anonymized", "rejected"]).optional(),
+  text_mi: z.string().trim().min(1).max(300).optional(),
+  text_es: z.string().trim().min(1).max(300).optional(),
+  literal_gloss: z.string().trim().max(400).nullable().optional(),
+  grammar_note: z.string().trim().max(600).nullable().optional(),
+  review_notes: z.string().trim().max(600).nullable().optional(),
+  anon_engine: z.enum(["seed_vc_v1_xlsr", "rvc_v2_local"]).nullable().optional(),
+});
+
+export const batchPatchRecordingsSchema = z.object({
+  ids: z.array(z.string().uuid()).min(1).max(500),
+  status: z.enum(["anonymized", "approved_raw", "rejected"]),
+  anon_engine: z.enum(["seed_vc_v1_xlsr", "rvc_v2_local"]).optional(),
+});
+
+export const purgeRawSchema = z.object({
+  ids: z.array(z.string().uuid()).max(500).optional(),
+  confirm: z.literal("ELIMINAR"),
+});
+
+export const createLinkSchema = z.object({
+  label: z.string().trim().min(2).max(120),
+  expires_at: z.string().datetime().nullable().optional(),
+  max_contributors: z.number().int().min(1).max(10000).nullable().optional(),
+  max_recordings: z.number().int().min(1).max(100000).nullable().optional(),
+});
+
+export const patchLinkSchema = z.object({
+  id: z.string().uuid(),
+  is_active: z.boolean(),
+});
+
+export const promptRowSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  unit_id: z.string().trim().min(1).max(80),
+  order_index: z.coerce.number().int().min(0).default(0),
+  text_es: z.string().trim().min(1).max(300),
+  text_mi: z.string().trim().min(1).max(300),
+  literal_gloss: z.string().trim().max(400).optional().nullable(),
+  grammar_note: z.string().trim().max(600).optional().nullable(),
+  phonetic_hint: z.string().trim().max(200).optional().nullable(),
+  conflict_group_id: z.string().trim().max(80).optional().nullable(),
+  target_takes: z.coerce.number().int().min(1).max(50).default(1),
+  is_active: z.boolean().optional().default(true),
+});
+
+export function generateAnonCode(): string {
+  const num = Math.floor(100 + Math.random() * 9000);
+  return `VOZ-${num}`;
+}
+
+export function generateInviteToken(): string {
+  const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  let body = "";
+  for (let i = 0; i < bytes.length; i++) {
+    body += alphabet[bytes[i]! % alphabet.length];
+  }
+  return `tkn_${body}`;
+}
