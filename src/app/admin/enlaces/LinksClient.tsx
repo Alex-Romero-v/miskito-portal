@@ -23,6 +23,19 @@ export default function LinksClient() {
   const [maxRecordings, setMaxRecordings] = useState("");
   const [createdUrl, setCreatedUrl] = useState<string | null>(null);
   const [qrSvg, setQrSvg] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const copyLink = async (token: string, id: string) => {
+    const url = `${window.location.origin}/grabar/${token}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((c) => (c === id ? null : c)), 2000);
+    } catch {
+      window.prompt("Copia el enlace:", url);
+    }
+  };
 
   const loadLinks = useCallback(async () => {
     const res = await fetch("/api/admin/links");
@@ -39,6 +52,7 @@ export default function LinksClient() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!label.trim()) return;
+    setErrorMsg(null);
 
     const res = await fetch("/api/admin/links", {
       method: "POST",
@@ -61,6 +75,8 @@ export default function LinksClient() {
       setMaxContributors("");
       setMaxRecordings("");
       await loadLinks();
+    } else {
+      setErrorMsg("No se pudo crear el enlace. Revisa los datos.");
     }
   };
 
@@ -78,148 +94,160 @@ export default function LinksClient() {
 
   return (
     <section className="section-block">
-      <p className="eyebrow">Acceso sin cuenta.</p>
-      <h1 className="h2">Enlaces de invitación</h1>
+      <h1 className="admin-title">Enlaces</h1>
+      <p className="small-copy mt-1">
+        Comparte un enlace para que la gente grabe sin crear cuenta.
+      </p>
 
-      <form className="card mt-6" onSubmit={(e) => void handleCreate(e)}>
-        <h2 className="h3">Crear nuevo enlace</h2>
-        <label className="field-label mt-3" htmlFor="link-label">
-          Etiqueta interna
+      <form className="mt-4" onSubmit={(e) => void handleCreate(e)}>
+        <label className="field-label" htmlFor="link-label">
+          Nombre del enlace
         </label>
-        <input
-          id="link-label"
-          className="input-ctrl"
-          required
-          value={label}
-          onChange={(e) => setLabel(e.target.value)}
-          placeholder="Ej. Taller comunitario"
-        />
-
-        <div className="form-row-2 mt-4">
-          <div>
-            <label className="field-label" htmlFor="link-exp">
-              Caducidad (opcional)
-            </label>
-            <input
-              id="link-exp"
-              type="datetime-local"
-              className="input-ctrl"
-              value={expiresAt}
-              onChange={(e) => setExpiresAt(e.target.value)}
-            />
-          </div>
-          <div>
-            <label className="field-label" htmlFor="link-max-c">
-              Tope de colaboradores
-            </label>
-            <input
-              id="link-max-c"
-              type="number"
-              min={1}
-              className="input-ctrl"
-              value={maxContributors}
-              onChange={(e) => setMaxContributors(e.target.value)}
-            />
-          </div>
-          <div>
-            <label className="field-label" htmlFor="link-max-r">
-              Tope de grabaciones
-            </label>
-            <input
-              id="link-max-r"
-              type="number"
-              min={1}
-              className="input-ctrl"
-              value={maxRecordings}
-              onChange={(e) => setMaxRecordings(e.target.value)}
-            />
-          </div>
+        <div className="row-actions">
+          <input
+            id="link-label"
+            className="input-ctrl flex-1"
+            required
+            maxLength={120}
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="Ej. Taller comunitario"
+          />
+          <button type="submit" className="btn-primary" disabled={!label.trim()}>
+            Crear
+          </button>
         </div>
 
-        <button type="submit" className="btn-primary mt-6">
-          Generar enlace
-        </button>
-
-        {createdUrl && (
-          <div className="card mt-6">
-            <p className="small-copy">Enlace listo para compartir:</p>
-            <div className="row-actions mt-2">
+        <details className="fold mt-2">
+          <summary>Límites (opcional)</summary>
+          <div className="form-row-2 mt-2">
+            <div>
+              <label className="field-label" htmlFor="link-exp">
+                Vence el
+              </label>
               <input
-                type="text"
-                readOnly
-                className="input-ctrl flex-1"
-                value={createdUrl}
+                id="link-exp"
+                type="datetime-local"
+                className="input-ctrl"
+                value={expiresAt}
+                onChange={(e) => setExpiresAt(e.target.value)}
               />
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => void navigator.clipboard?.writeText(createdUrl)}
-              >
-                Copiar
-              </button>
             </div>
-            {qrSvg && (
-              <div
-                className="mt-4"
-                dangerouslySetInnerHTML={{ __html: qrSvg }}
+            <div>
+              <label className="field-label" htmlFor="link-max-c">
+                Máx. personas
+              </label>
+              <input
+                id="link-max-c"
+                type="number"
+                min={1}
+                inputMode="numeric"
+                className="input-ctrl"
+                placeholder="Sin límite"
+                value={maxContributors}
+                onChange={(e) => setMaxContributors(e.target.value)}
               />
-            )}
+            </div>
+            <div>
+              <label className="field-label" htmlFor="link-max-r">
+                Máx. grabaciones
+              </label>
+              <input
+                id="link-max-r"
+                type="number"
+                min={1}
+                inputMode="numeric"
+                className="input-ctrl"
+                placeholder="Sin límite"
+                value={maxRecordings}
+                onChange={(e) => setMaxRecordings(e.target.value)}
+              />
+            </div>
           </div>
+        </details>
+
+        {errorMsg && (
+          <p className="text-danger small-copy mt-2" role="alert">
+            {errorMsg}
+          </p>
         )}
       </form>
 
-      <div className="card mt-6">
-        <h2 className="h3">Enlaces registrados</h2>
-        <div className="table-wrap mt-4">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Etiqueta</th>
-                <th>Estado</th>
-                <th>Colaboradores</th>
-                <th>Grabaciones</th>
-                <th>Acción</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((l) => {
-                const expired =
-                  l.expires_at ? new Date(l.expires_at).getTime() <= Date.now() : false;
-                const stateLabel = !l.is_active
-                  ? "Revocado"
-                  : expired
-                    ? "Expirado"
-                    : "Activo";
-                return (
-                  <tr key={l.id}>
-                    <td>{l.label}</td>
-                    <td>{stateLabel}</td>
-                    <td>
-                      {l.contributors_count}
-                      {l.max_contributors ? ` / ${l.max_contributors}` : ""}
-                    </td>
-                    <td>
-                      {l.recordings_count}
-                      {l.max_recordings ? ` / ${l.max_recordings}` : ""}
-                    </td>
-                    <td>
-                      {l.is_active && !expired && (
-                        <button
-                          type="button"
-                          className="btn-secondary btn-compact"
-                          onClick={() => void handleRevoke(l.id)}
-                        >
-                          Revocar
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+      {createdUrl && (
+        <div className="card mt-4">
+          <p className="small-copy">Enlace listo:</p>
+          <input
+            type="text"
+            readOnly
+            aria-label="Enlace creado"
+            className="input-ctrl mt-2"
+            value={createdUrl}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+          <button
+            type="button"
+            className="btn-primary btn-full mt-2"
+            onClick={() => void navigator.clipboard?.writeText(createdUrl)}
+          >
+            Copiar enlace
+          </button>
+          {qrSvg && (
+            <details className="fold mt-2">
+              <summary>Ver código QR</summary>
+              <div className="mt-2" dangerouslySetInnerHTML={{ __html: qrSvg }} />
+            </details>
+          )}
         </div>
-      </div>
+      )}
+
+      {items.length === 0 ? (
+        <p className="small-copy mt-6">Aún no hay enlaces.</p>
+      ) : (
+        <ul className="mini-list mt-6">
+          {items.map((l) => {
+            const expired = l.expires_at
+              ? new Date(l.expires_at).getTime() <= Date.now()
+              : false;
+            const usable = l.is_active && !expired;
+            const stateLabel = !l.is_active
+              ? "Revocado"
+              : expired
+                ? "Vencido"
+                : "Activo";
+            return (
+              <li key={l.id} className={`mini-row ${usable ? "" : "mini-row-muted"}`}>
+                <div className="mini-row-main">
+                  <strong>{l.label}</strong>
+                  <span className="small-copy">
+                    {stateLabel} · {l.contributors_count}
+                    {l.max_contributors ? `/${l.max_contributors}` : ""} personas ·{" "}
+                    {l.recordings_count}
+                    {l.max_recordings ? `/${l.max_recordings}` : ""} grabaciones
+                  </span>
+                </div>
+                {usable && (
+                  <div className="stack-2">
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => void copyLink(l.token, l.id)}
+                    >
+                      {copiedId === l.id ? "Copiado ✓" : "Copiar"}
+                    </button>
+                    <button
+                      type="button"
+                      className="link-btn text-danger"
+                      onClick={() => void handleRevoke(l.id)}
+                    >
+                      Revocar
+                    </button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </section>
   );
 }

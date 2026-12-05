@@ -30,12 +30,16 @@ interface RecordingRow {
   invite_link_label: string | null;
 }
 
-const STATUS_FILTERS = [
-  { key: "verified", label: "Verificadas" },
+/** Filtro principal: solo tres opciones. El resto queda en «Avanzado». */
+const MAIN_FILTERS = [
+  { key: "verified", label: "Pendientes" },
   { key: "approved", label: "Aprobadas" },
-  { key: "anonymized", label: "Anonimizadas" },
   { key: "rejected", label: "Rechazadas" },
-  { key: "received", label: "Recibidas" },
+];
+
+const ADVANCED_FILTERS = [
+  { key: "anonymized", label: "Anonimizadas" },
+  { key: "received", label: "Recibidas (sin verificar)" },
   { key: "uploading", label: "Subiendo" },
   { key: "all", label: "Todas" },
 ];
@@ -49,8 +53,12 @@ const STATUS_LABELS: Record<string, string> = {
   rejected: "Rechazada",
 };
 
-export default function ReviewClient() {
-  const [statusFilter, setStatusFilter] = useState("verified");
+export default function ReviewClient({
+  initialStatus = "verified",
+}: {
+  initialStatus?: string;
+}) {
+  const [statusFilter, setStatusFilter] = useState(initialStatus);
   const [unitFilter, setUnitFilter] = useState("");
   const [includeDeleted, setIncludeDeleted] = useState(false);
   const [items, setItems] = useState<RecordingRow[]>([]);
@@ -73,7 +81,8 @@ export default function ReviewClient() {
   const [progress, setProgress] = useState(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  const selected = items[selectedIdx] ?? null;
+  const safeIdx = Math.min(selectedIdx, Math.max(0, items.length - 1));
+  const selected = items[safeIdx] ?? null;
 
   const loadList = useCallback(async () => {
     setLoading(true);
@@ -249,42 +258,69 @@ export default function ReviewClient() {
     }
   };
 
+  const isMainFilter = MAIN_FILTERS.some((f) => f.key === statusFilter);
+
   return (
     <section className="section-block">
-      <p className="eyebrow">Control de calidad.</p>
-      <h1 className="h2">Revisión de grabaciones</h1>
+      <h1 className="admin-title">Revisar</h1>
 
-      <div className="filter-bar mt-4">
-        <div className="pill-group">
-          {STATUS_FILTERS.map((f) => (
-            <button
-              key={f.key}
-              type="button"
-              className={`filter-pill ${statusFilter === f.key ? "filter-pill-active" : ""}`}
-              onClick={() => setStatusFilter(f.key)}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-        <input
-          type="text"
-          className="input-ctrl input-sm"
-          placeholder="Filtrar por unidad"
-          value={unitFilter}
-          onChange={(e) => setUnitFilter(e.target.value)}
-        />
-        <label className="check-row">
-          <input
-            type="checkbox"
-            checked={includeDeleted}
-            onChange={(e) => setIncludeDeleted(e.target.checked)}
-          />
-          <span>Incluir papelera</span>
-        </label>
+      <div className="segmented mt-4" role="tablist" aria-label="Estado">
+        {MAIN_FILTERS.map((f) => (
+          <button
+            key={f.key}
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === f.key}
+            className={`segmented-btn ${statusFilter === f.key ? "segmented-btn-active" : ""}`}
+            onClick={() => setStatusFilter(f.key)}
+          >
+            {f.label}
+          </button>
+        ))}
       </div>
 
-      {loading && <p className="small-copy mt-4">Cargando grabaciones…</p>}
+      <details className="fold mt-3" open={!isMainFilter || includeDeleted || Boolean(unitFilter)}>
+        <summary>Avanzado</summary>
+        <div className="stack-2 mt-2">
+          <label className="field-label" htmlFor="rev-other-status">
+            Otro estado
+          </label>
+          <select
+            id="rev-other-status"
+            className="input-ctrl"
+            value={isMainFilter ? "" : statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value || "verified")}
+          >
+            <option value="">—</option>
+            {ADVANCED_FILTERS.map((f) => (
+              <option key={f.key} value={f.key}>
+                {f.label}
+              </option>
+            ))}
+          </select>
+          <label className="field-label mt-2" htmlFor="rev-unit">
+            Tema (unit_id)
+          </label>
+          <input
+            id="rev-unit"
+            type="text"
+            className="input-ctrl"
+            placeholder="Ej. unidad_01"
+            value={unitFilter}
+            onChange={(e) => setUnitFilter(e.target.value)}
+          />
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={includeDeleted}
+              onChange={(e) => setIncludeDeleted(e.target.checked)}
+            />
+            <span>Mostrar también la papelera</span>
+          </label>
+        </div>
+      </details>
+
+      {loading && <p className="small-copy mt-4">Cargando…</p>}
       {errorMsg && (
         <div className="card mt-4">
           <p className="text-danger">{errorMsg}</p>
@@ -299,221 +335,257 @@ export default function ReviewClient() {
       )}
 
       {!loading && !errorMsg && items.length === 0 && (
+        <p className="small-copy mt-6">Nada por aquí. 🎉</p>
+      )}
+
+      {!loading && selected && (
         <div className="card mt-4">
-          <p className="lead">No hay grabaciones en este estado.</p>
+          <div className="row-between">
+            <span className="small-copy">
+              <strong>{selected.anon_code}</strong>
+              {selected.raw_mi_ms
+                ? ` · ${(selected.raw_mi_ms / 1000).toFixed(1)} s`
+                : ""}
+              {statusFilter === "all" || !isMainFilter
+                ? ` · ${STATUS_LABELS[selected.status] ?? selected.status}`
+                : ""}
+            </span>
+            <span className="small-copy">
+              {safeIdx + 1} / {items.length}
+            </span>
+          </div>
+          {(!selected.sha256_verified || selected.deleted_at) && (
+            <p className="mt-1">
+              {!selected.sha256_verified && (
+                <span className="badge-warn">Sin verificar</span>
+              )}{" "}
+              {selected.deleted_at && <span className="badge-danger">En papelera</span>}
+            </p>
+          )}
+
+          {audioUrl ? (
+            <div className="player-row mt-4">
+              <audio
+                ref={audioRef}
+                src={audioUrl}
+                preload="metadata"
+                onTimeUpdate={(e) => {
+                  const el = e.currentTarget;
+                  const dur =
+                    Number.isFinite(el.duration) && el.duration > 0
+                      ? el.duration
+                      : (selected.raw_mi_ms ?? 1000) / 1000;
+                  setProgress(dur > 0 ? Math.min(1, el.currentTime / dur) : 0);
+                }}
+                onEnded={() => setIsPlaying(false)}
+              />
+              <button
+                type="button"
+                className="play-circle"
+                onClick={togglePlay}
+                aria-label={isPlaying ? "Pausar" : "Reproducir"}
+              >
+                {isPlaying ? "❚❚" : "▶"}
+              </button>
+              <div
+                className="progress-track flex-1 seek-track"
+                onClick={handleSeek}
+                role="slider"
+                aria-label="Posición del audio"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(progress * 100)}
+                tabIndex={0}
+              >
+                <div
+                  className="progress-fill"
+                  style={{ transform: `scaleX(${progress})` }}
+                />
+              </div>
+            </div>
+          ) : (
+            <p className="small-copy mt-4">
+              {selected.raw_mi_key
+                ? "Preparando audio…"
+                : "El audio original ya fue borrado."}
+            </p>
+          )}
+
+          <label className="field-label mt-4" htmlFor="rev-mi">
+            Miskito
+          </label>
+          <input
+            id="rev-mi"
+            className="input-ctrl"
+            value={editMi}
+            onChange={(e) => setEditMi(e.target.value)}
+          />
+
+          <label className="field-label mt-3" htmlFor="rev-es">
+            Español
+          </label>
+          <input
+            id="rev-es"
+            className="input-ctrl"
+            value={editEs}
+            onChange={(e) => setEditEs(e.target.value)}
+          />
+
+          <div className="review-card-actions mt-4">
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={saving}
+              onClick={() => void applyDecision("rejected")}
+            >
+              Rechazar
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={saving}
+              onClick={() => void applyDecision("approved")}
+            >
+              Aprobar
+            </button>
+          </div>
+
+          {items.length > 1 && (
+          <div className="row-between mt-2">
+            <button
+              type="button"
+              className="link-btn"
+              disabled={safeIdx === 0}
+              onClick={() => setSelectedIdx(Math.max(0, safeIdx - 1))}
+            >
+              ‹ Anterior
+            </button>
+            <button
+              type="button"
+              className="link-btn"
+              disabled={safeIdx >= items.length - 1}
+              onClick={() => setSelectedIdx(Math.min(items.length - 1, safeIdx + 1))}
+            >
+              Siguiente ›
+            </button>
+          </div>
+          )}
+
+          <details className="fold mt-2">
+            <summary>Más opciones</summary>
+            <label className="field-label mt-2" htmlFor="rev-gloss">
+              Glosa literal
+            </label>
+            <input
+              id="rev-gloss"
+              className="input-ctrl"
+              value={editGloss}
+              onChange={(e) => setEditGloss(e.target.value)}
+            />
+
+            <label className="field-label mt-3" htmlFor="rev-grammar">
+              Nota gramatical
+            </label>
+            <input
+              id="rev-grammar"
+              className="input-ctrl"
+              value={editGrammar}
+              onChange={(e) => setEditGrammar(e.target.value)}
+            />
+
+            <label className="field-label mt-3" htmlFor="rev-notes">
+              Notas de revisión
+            </label>
+            <input
+              id="rev-notes"
+              className="input-ctrl"
+              value={editNotes}
+              onChange={(e) => setEditNotes(e.target.value)}
+            />
+
+            <p className="small-copy mt-3">
+              {selected.raw_mi_mime ?? "—"}
+              {selected.raw_mi_bytes
+                ? ` · ${Math.round(selected.raw_mi_bytes / 1024)} KB`
+                : ""}
+              {` · ${selected.storage_provider}`}
+              {selected.sha256_verified ? " · SHA-256 ✓" : ""}
+              {selected.device_info?.ua_short
+                ? ` · ${selected.device_info.ua_short}`
+                : ""}
+              {selected.device_info?.connection
+                ? ` (${selected.device_info.connection})`
+                : ""}
+              {selected.invite_link_label ? ` · ${selected.invite_link_label}` : ""}
+            </p>
+
+            <div className="row-actions mt-3">
+              <button
+                type="button"
+                className="btn-secondary btn-compact"
+                onClick={() => {
+                  const nextRate = playbackRate === 1 ? 0.75 : 1;
+                  setPlaybackRate(nextRate);
+                  if (audioRef.current) audioRef.current.playbackRate = nextRate;
+                }}
+              >
+                Velocidad {playbackRate}×
+              </button>
+              {selected.deleted_at ? (
+                <button
+                  type="button"
+                  className="btn-secondary btn-compact"
+                  disabled={saving}
+                  onClick={() => void handleRestore()}
+                >
+                  Restaurar
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-secondary btn-compact"
+                  disabled={saving}
+                  onClick={() => void handleSoftDelete()}
+                >
+                  Mover a papelera
+                </button>
+              )}
+            </div>
+            <p className="small-copy mt-3">
+              Teclado: Espacio reproduce · A aprueba · R rechaza · J/K siguiente/anterior
+            </p>
+          </details>
         </div>
       )}
 
-      {!loading && items.length > 0 && (
-        <div className="review-grid mt-6">
-          <div className="review-list">
+      {!loading && items.length > 1 && (
+        <>
+          <h2 className="small-copy mt-6">En esta lista</h2>
+          <ul className="mini-list mt-2">
             {items.map((rec, idx) => (
-              <button
-                key={rec.id}
-                type="button"
-                className={`card review-item ${idx === selectedIdx ? "review-item-active" : ""}`}
-                onClick={() => setSelectedIdx(idx)}
-              >
-                <div className="row-between">
-                  <strong>{rec.anon_code}</strong>
-                  <span className="small-copy">
-                    {STATUS_LABELS[rec.status] ?? rec.status}
-                    {rec.deleted_at ? " · Papelera" : ""}
+              <li key={rec.id}>
+                <button
+                  type="button"
+                  className="prompt-row"
+                  aria-current={idx === safeIdx ? "true" : undefined}
+                  onClick={() => {
+                    setSelectedIdx(idx);
+                    window.scrollTo(0, 0);
+                  }}
+                >
+                  <span className="prompt-row-text">
+                    <span className="prompt-row-mi">{rec.text_mi}</span>
+                    <span className="prompt-row-es">
+                      {rec.anon_code}
+                      {rec.deleted_at ? " · papelera" : ""}
+                    </span>
                   </span>
-                </div>
-                <p className="mt-1">{rec.text_mi}</p>
-                <span className="small-copy">{rec.text_es}</span>
-              </button>
+                  <span className="prompt-row-go">{idx === safeIdx ? "•" : "›"}</span>
+                </button>
+              </li>
             ))}
-          </div>
-
-          {selected && (
-            <div className="card review-detail">
-              <div className="row-between">
-                <div>
-                  <strong>{selected.anon_code}</strong>{" "}
-                  {selected.sha256_verified ? (
-                    <span className="badge-ok">SHA-256 ✓</span>
-                  ) : (
-                    <span className="badge-warn">Sin verificar</span>
-                  )}
-                  {selected.deleted_at && (
-                    <span className="badge-danger"> En papelera</span>
-                  )}
-                </div>
-                <span className="small-copy">
-                  {selected.raw_mi_ms
-                    ? `${(selected.raw_mi_ms / 1000).toFixed(1)} s`
-                    : "—"}
-                  {selected.raw_mi_bytes
-                    ? ` · ${Math.round(selected.raw_mi_bytes / 1024)} KB`
-                    : ""}
-                </span>
-              </div>
-
-              <p className="small-copy mt-2">
-                Formato: {selected.raw_mi_mime ?? "—"} · Almacenamiento:{" "}
-                {selected.storage_provider}
-                {selected.device_info?.ua_short
-                  ? ` · ${selected.device_info.ua_short}`
-                  : ""}
-                {selected.device_info?.connection
-                  ? ` (${selected.device_info.connection})`
-                  : ""}
-              </p>
-
-              {audioUrl ? (
-                <div className="player-row mt-4">
-                  <audio
-                    ref={audioRef}
-                    src={audioUrl}
-                    preload="metadata"
-                    onTimeUpdate={(e) => {
-                      const el = e.currentTarget;
-                      const dur =
-                        Number.isFinite(el.duration) && el.duration > 0
-                          ? el.duration
-                          : (selected.raw_mi_ms ?? 1000) / 1000;
-                      setProgress(dur > 0 ? Math.min(1, el.currentTime / dur) : 0);
-                    }}
-                    onEnded={() => setIsPlaying(false)}
-                  />
-                  <button
-                    type="button"
-                    className="play-circle"
-                    onClick={togglePlay}
-                    aria-label={isPlaying ? "Pausar" : "Reproducir"}
-                  >
-                    {isPlaying ? "❚❚" : "▶"}
-                  </button>
-                  <div
-                    className="progress-track flex-1 seek-track"
-                    onClick={handleSeek}
-                    role="slider"
-                    aria-label="Posición del audio"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={Math.round(progress * 100)}
-                    tabIndex={0}
-                  >
-                    <div
-                      className="progress-fill"
-                      style={{ transform: `scaleX(${progress})` }}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className="btn-secondary btn-compact"
-                    onClick={() => {
-                      const nextRate = playbackRate === 1 ? 0.75 : 1;
-                      setPlaybackRate(nextRate);
-                      if (audioRef.current) audioRef.current.playbackRate = nextRate;
-                    }}
-                  >
-                    {playbackRate}×
-                  </button>
-                </div>
-              ) : (
-                <p className="small-copy mt-4">
-                  {selected.raw_mi_key
-                    ? "Preparando audio…"
-                    : "El audio original ya fue purgado."}
-                </p>
-              )}
-
-              <label className="field-label mt-4" htmlFor="rev-mi">
-                Texto en miskito
-              </label>
-              <input
-                id="rev-mi"
-                className="input-ctrl"
-                value={editMi}
-                onChange={(e) => setEditMi(e.target.value)}
-              />
-
-              <label className="field-label mt-3" htmlFor="rev-es">
-                Texto en español
-              </label>
-              <input
-                id="rev-es"
-                className="input-ctrl"
-                value={editEs}
-                onChange={(e) => setEditEs(e.target.value)}
-              />
-
-              <label className="field-label mt-3" htmlFor="rev-gloss">
-                Glosa literal
-              </label>
-              <input
-                id="rev-gloss"
-                className="input-ctrl"
-                value={editGloss}
-                onChange={(e) => setEditGloss(e.target.value)}
-              />
-
-              <label className="field-label mt-3" htmlFor="rev-grammar">
-                Nota gramatical
-              </label>
-              <input
-                id="rev-grammar"
-                className="input-ctrl"
-                value={editGrammar}
-                onChange={(e) => setEditGrammar(e.target.value)}
-              />
-
-              <label className="field-label mt-3" htmlFor="rev-notes">
-                Notas de revisión
-              </label>
-              <input
-                id="rev-notes"
-                className="input-ctrl"
-                value={editNotes}
-                onChange={(e) => setEditNotes(e.target.value)}
-              />
-
-              <div className="row-actions mt-6">
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={saving}
-                  onClick={() => void applyDecision("rejected")}
-                >
-                  Rechazar (R)
-                </button>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={saving}
-                  onClick={() => void applyDecision("approved")}
-                >
-                  Aprobar (A)
-                </button>
-                {selected.deleted_at ? (
-                  <button
-                    type="button"
-                    className="btn-neutral"
-                    disabled={saving}
-                    onClick={() => void handleRestore()}
-                  >
-                    Restaurar
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn-danger"
-                    disabled={saving}
-                    onClick={() => void handleSoftDelete()}
-                  >
-                    Papelera
-                  </button>
-                )}
-              </div>
-              <p className="small-copy mt-3">
-                Atajos: Espacio = reproducir/pausar · A = aprobar · R = rechazar · J/K = siguiente/anterior
-              </p>
-            </div>
-          )}
-        </div>
+          </ul>
+        </>
       )}
     </section>
   );

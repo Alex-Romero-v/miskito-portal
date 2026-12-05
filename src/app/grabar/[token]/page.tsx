@@ -63,8 +63,9 @@ export default async function RecordPage({
     })
     .from(prompts)
     .where(eq(prompts.isActive, true))
-    .orderBy(asc(prompts.orderIndex), asc(prompts.id))
-    .limit(40);
+    .orderBy(asc(prompts.unitId), asc(prompts.orderIndex), asc(prompts.id))
+    // v3: el colaborador explora y elige; se envían todas las activas (con tope de seguridad).
+    .limit(500);
 
   return (
     <Recorder

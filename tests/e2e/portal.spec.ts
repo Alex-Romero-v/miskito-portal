@@ -41,6 +41,10 @@ test.describe("Portal Voz Miskito", () => {
     // 1. Aceptar consentimiento y registrar sesión anónima
     await page.getByLabel("Entiendo y acepto").check();
     await page.getByRole("button", { name: "Empezar" }).click();
+
+    // v3: la lista de frases aparece primero; se puede buscar y elegir
+    await expect(page.getByRole("heading", { name: "Elige una frase" })).toBeVisible();
+    await page.getByRole("button", { name: "Grabar la siguiente" }).click();
     await expect(page.getByRole("button", { name: "Grabar en miskito" })).toBeVisible();
 
     // 2. Cortar conexión (modo offline)
@@ -56,9 +60,9 @@ test.describe("Portal Voz Miskito", () => {
     await page.getByRole("button", { name: "Enviar" }).click();
 
     // Debe quedar en cola offline visible en la píldora flotante
-    await expect(
-      page.getByText(/Sin señal|pendiente/i)
-    ).toBeVisible();
+    await expect(page.locator(".floating-pill")).toContainText(/Sin señal|pendiente/i);
+    // v3: tras enviar, pasa sola a la siguiente frase pendiente
+    await expect(page.getByText("Guardada ✓", { exact: false })).toBeVisible();
 
     // 5. Reconectar y verificar que la cola se sincroniza y desaparece
     let confirmCalled = false;
@@ -81,7 +85,7 @@ test.describe("Portal Voz Miskito", () => {
         contentType: "application/json",
         body: JSON.stringify({
           already_confirmed: false,
-          upload_url: "http://127.0.0.1:3000/mock-r2-put",
+          upload_url: "/mock-r2-put",
           key: "raw_mi/2026/12/11111111-1111-4111-8111-111111111111.webm",
           provider: "r2",
         }),
@@ -108,9 +112,8 @@ test.describe("Portal Voz Miskito", () => {
     await expect(page).toHaveURL(/\/admin$/);
 
     await page.goto("/admin/exportar");
-    await expect(
-      page.getByRole("heading", { name: "Descargar grabaciones y metadatos" })
-    ).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Exportar" })).toBeVisible();
+    await page.getByLabel("Qué grabaciones").selectOption("all");
 
     // Verificar descarga de manifiesto CSV con metadatos y SHA-256
     const csvRes = await page.request.get(
@@ -131,7 +134,7 @@ test.describe("Portal Voz Miskito", () => {
     });
 
     const downloadPromise = page.waitForEvent("download");
-    await page.getByRole("button", { name: /Descargar lotes ZIP/i }).click();
+    await page.getByRole("button", { name: "Descargar ZIP" }).click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toMatch(/^voz_miskito_lote_01\.zip$/);
   });

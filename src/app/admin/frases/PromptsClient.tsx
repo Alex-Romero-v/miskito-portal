@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { promptMatchesQuery } from "@/lib/promptPicker";
 
 interface PromptItemRow {
   id: string;
@@ -28,7 +29,8 @@ export default function PromptsClient() {
   const [items, setItems] = useState<PromptItemRow[]>([]);
   const [query, setQuery] = useState("");
   const [unitFilter, setUnitFilter] = useState("");
-  const [onlyActive, setOnlyActive] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(60);
+  const [importOpen, setImportOpen] = useState(false);
   const [rawContent, setRawContent] = useState("");
   const [dryRun, setDryRun] = useState<DryRunResult | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -81,6 +83,7 @@ export default function PromptsClient() {
     if (res.ok) {
       const data = (await res.json()) as { imported: number };
       setStatusMsg(`Se importaron ${data.imported} frases.`);
+      setImportOpen(false);
       setDryRun(null);
       setRawContent("");
       await loadPrompts();
@@ -99,55 +102,60 @@ export default function PromptsClient() {
   };
 
   const filtered = items.filter((p) => {
-    if (onlyActive && !p.is_active) return false;
     if (unitFilter && p.unit_id !== unitFilter) return false;
-    if (query.trim()) {
-      const q = query.toLowerCase();
-      return (
-        p.id.toLowerCase().includes(q) ||
-        p.text_es.toLowerCase().includes(q) ||
-        p.text_mi.toLowerCase().includes(q)
-      );
-    }
-    return true;
+    if (!query.trim()) return true;
+    return (
+      p.id.toLowerCase().includes(query.trim().toLowerCase()) ||
+      promptMatchesQuery(p, query)
+    );
   });
 
   const units = Array.from(new Set(items.map((i) => i.unit_id)));
+  const activeCount = items.filter((i) => i.is_active).length;
 
   return (
     <section className="section-block">
-      <p className="eyebrow">Guion de grabación.</p>
-      <h1 className="h2">Frases en miskito</h1>
+      <div className="row-between">
+        <h1 className="admin-title">Frases</h1>
+        <span className="small-copy">
+          {activeCount} activas de {items.length}
+        </span>
+      </div>
 
-      <div className="card mt-6">
-        <h2 className="h3">Importar CSV o JSON</h2>
-        <label className="field-label mt-3" htmlFor="prompts-file">
-          Seleccionar archivo CSV o JSON
-        </label>
+      <details
+        className="fold mt-3"
+        open={importOpen}
+        onToggle={(e) => setImportOpen(e.currentTarget.open)}
+      >
+        <summary>Importar CSV o JSON</summary>
+        <p className="small-copy mt-1">
+          Columnas: id, unit_id, order_index, text_es, text_mi (y opcionales). Si el id ya existe, se actualiza.
+        </p>
         <input
           id="prompts-file"
           type="file"
+          aria-label="Archivo CSV o JSON"
           accept=".csv,.json,text/csv,application/json"
-          className="input-ctrl"
+          className="input-ctrl mt-3"
           onChange={(e) => void handleFileChange(e)}
         />
         <textarea
           className="input-ctrl textarea-sm mt-3"
-          placeholder="O pega aquí el contenido CSV o JSON…"
+          placeholder="O pega aquí el contenido…"
           value={rawContent}
           onChange={(e) => {
             setRawContent(e.target.value);
             setDryRun(null);
           }}
         />
-        <div className="row-actions mt-4">
+        <div className="review-card-actions mt-3">
           <button
             type="button"
             className="btn-secondary"
             disabled={!rawContent.trim()}
             onClick={() => void runDryRun()}
           >
-            Vista previa
+            Revisar
           </button>
           <button
             type="button"
@@ -155,14 +163,14 @@ export default function PromptsClient() {
             disabled={!dryRun || dryRun.errors.length > 0 || dryRun.valid === 0}
             onClick={() => void confirmImport()}
           >
-            Confirmar importación
+            Importar
           </button>
         </div>
 
         {dryRun && (
-          <div className="mt-4">
+          <div className="mt-3">
             <p className="small-copy">
-              Filas válidas: {dryRun.valid} de {dryRun.total} · Errores: {dryRun.errors.length}
+              Válidas: {dryRun.valid} de {dryRun.total} · Errores: {dryRun.errors.length}
             </p>
             {dryRun.errors.map((err) => (
               <p key={err.row} className="text-danger small-copy">
@@ -171,81 +179,85 @@ export default function PromptsClient() {
             ))}
           </div>
         )}
-        {statusMsg && (
-          <p className="text-ok mt-3" role="status">
-            {statusMsg}
-          </p>
+      </details>
+
+      {statusMsg && (
+        <p className="text-ok mt-3" role="status">
+          {statusMsg}
+        </p>
+      )}
+
+      <div className="picker-filters mt-4">
+        <input
+          type="search"
+          className="input-ctrl"
+          aria-label="Buscar frase"
+          placeholder="Buscar"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setVisibleCount(60);
+          }}
+        />
+        {units.length > 1 && (
+          <select
+            className="input-ctrl"
+            aria-label="Tema"
+            value={unitFilter}
+            onChange={(e) => {
+              setUnitFilter(e.target.value);
+              setVisibleCount(60);
+            }}
+          >
+            <option value="">Todos los temas</option>
+            {units.map((u) => (
+              <option key={u} value={u}>
+                {u}
+              </option>
+            ))}
+          </select>
         )}
       </div>
 
-      <div className="filter-bar mt-6">
-        <input
-          type="text"
-          className="input-ctrl input-sm"
-          placeholder="Buscar por ID o texto"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <select
-          className="input-ctrl input-sm"
-          value={unitFilter}
-          onChange={(e) => setUnitFilter(e.target.value)}
-        >
-          <option value="">Todas las unidades</option>
-          {units.map((u) => (
-            <option key={u} value={u}>
-              {u}
-            </option>
+      {filtered.length === 0 ? (
+        <p className="small-copy mt-4">
+          {items.length === 0 ? "Aún no hay frases. Impórtalas arriba." : "Sin resultados."}
+        </p>
+      ) : (
+        <ul className="mini-list mt-4">
+          {filtered.slice(0, visibleCount).map((p) => (
+            <li
+              key={p.id}
+              className={`mini-row ${p.is_active ? "" : "mini-row-muted"}`}
+            >
+              <div className="mini-row-main">
+                <strong>{p.text_mi}</strong>
+                <span className="small-copy">{p.text_es}</span>
+                <span className="small-copy">
+                  {p.unit_id} · {p.recordings_count}/{p.target_takes} tomas
+                  {p.is_active ? "" : " · inactiva"}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => void toggleActive(p)}
+              >
+                {p.is_active ? "Desactivar" : "Activar"}
+              </button>
+            </li>
           ))}
-        </select>
-        <label className="check-row">
-          <input
-            type="checkbox"
-            checked={onlyActive}
-            onChange={(e) => setOnlyActive(e.target.checked)}
-          />
-          <span>Solo activas</span>
-        </label>
-      </div>
-
-      <div className="table-wrap mt-4">
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Unidad</th>
-              <th>Español</th>
-              <th>Miskito</th>
-              <th>Tomas</th>
-              <th>Estado</th>
-              <th>Acción</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((p) => (
-              <tr key={p.id}>
-                <td>{p.id}</td>
-                <td>{p.unit_id}</td>
-                <td>{p.text_es}</td>
-                <td>{p.text_mi}</td>
-                <td>
-                  {p.recordings_count} / {p.target_takes}
-                </td>
-                <td>{p.is_active ? "Activa" : "Inactiva"}</td>
-                <td>
-                  <button
-                    type="button"
-                    className="btn-secondary btn-compact"
-                    onClick={() => void toggleActive(p)}
-                  >
-                    {p.is_active ? "Desactivar" : "Activar"}
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+        </ul>
+      )}
+      {filtered.length > visibleCount && (
+        <button
+          type="button"
+          className="btn-secondary btn-full mt-4"
+          onClick={() => setVisibleCount((n) => n + 60)}
+        >
+          Ver más ({filtered.length - visibleCount})
+        </button>
+      )}
     </section>
   );
 }

@@ -69,6 +69,8 @@ export async function GET(req: NextRequest) {
     {
       link_label: link.label,
       prompts: queue,
+      // v3 (aditivo): frases que este colaborador ya grabó, para marcarlas como hechas.
+      done_prompt_ids: Array.from(new Set(excludedPromptIds)),
       limits: {
         max_bytes: MAX_AUDIO_BYTES,
         max_ms: MAX_AUDIO_MS,

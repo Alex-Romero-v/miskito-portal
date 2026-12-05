@@ -88,6 +88,81 @@ const state = {
       created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
       updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
     },
+    {
+      id: "u02_001",
+      unit_id: "unidad_02_familia",
+      order_index: 1,
+      text_es: "Mi mamá se llama Rosa.",
+      text_mi: "Yang mama nina Rosa.",
+      literal_gloss: null,
+      grammar_note: null,
+      phonetic_hint: null,
+      conflict_group_id: null,
+      target_takes: 1,
+      is_active: true,
+      created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+      updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+    },
+    {
+      id: "u02_002",
+      unit_id: "unidad_02_familia",
+      order_index: 2,
+      text_es: "Mi papá trabaja en el río.",
+      text_mi: "Yang papa awala ra warkka daukisa.",
+      literal_gloss: null,
+      grammar_note: null,
+      phonetic_hint: null,
+      conflict_group_id: null,
+      target_takes: 1,
+      is_active: true,
+      created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+      updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+    },
+    {
+      id: "u02_003",
+      unit_id: "unidad_02_familia",
+      order_index: 3,
+      text_es: "Tengo dos hermanos.",
+      text_mi: "Yang muihni wal brisna.",
+      literal_gloss: null,
+      grammar_note: null,
+      phonetic_hint: null,
+      conflict_group_id: null,
+      target_takes: 1,
+      is_active: true,
+      created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+      updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+    },
+    {
+      id: "u03_001",
+      unit_id: "unidad_03_numeros",
+      order_index: 1,
+      text_es: "Uno, dos, tres.",
+      text_mi: "Kumi, wal, yumhpa.",
+      literal_gloss: null,
+      grammar_note: null,
+      phonetic_hint: null,
+      conflict_group_id: null,
+      target_takes: 1,
+      is_active: true,
+      created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+      updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+    },
+    {
+      id: "u03_002",
+      unit_id: "unidad_03_numeros",
+      order_index: 2,
+      text_es: "Cuatro, cinco.",
+      text_mi: "Walhwal, matsip.",
+      literal_gloss: null,
+      grammar_note: null,
+      phonetic_hint: null,
+      conflict_group_id: null,
+      target_takes: 1,
+      is_active: true,
+      created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+      updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+    },
   ],
   recordings: [
     {
@@ -185,8 +260,8 @@ function parseSelectColumns(query) {
 function formatResult(cols, rowObjects) {
   const fields = cols.map((c) => ({ name: c.name }));
   const rows = rowObjects.map((obj) =>
-    cols.map((c) => {
-      const val = obj[c.name];
+    cols.map((c, i) => {
+      const val = Array.isArray(obj) ? obj[i] : obj[c.name];
       if (val === undefined || val === null) return null;
       if (typeof val === "boolean") return val ? "t" : "f";
       if (typeof val === "object") return JSON.stringify(val);
@@ -266,9 +341,25 @@ function handleSql(query, params = []) {
   }
 
   if (ql.includes("group by") && ql.includes('from "prompts"')) {
-    return formatResult(cols, [
-      { unit_id: "unidad_01_saludos", total_prompts: 2, recorded_prompts: 2 },
-    ]);
+    const recCount = (pid) => state.recordings.filter((r) => r.prompt_id === pid).length;
+    // Lista admin de frases: columnas normales + recordings_count (expresión sin alias, por posición)
+    if (ql.includes('"text_es"')) {
+      return formatResult(
+        cols,
+        state.prompts.map((p) =>
+          cols.map((c, i) => (i === cols.length - 1 ? recCount(p.id) : p[c.name]))
+        )
+      );
+    }
+    // Avance por tema: unit_id, total, grabadas (por posición)
+    const units = [...new Set(state.prompts.map((p) => p.unit_id))];
+    return formatResult(
+      cols,
+      units.map((u) => {
+        const ps = state.prompts.filter((p) => p.unit_id === u);
+        return [u, ps.length, ps.filter((p) => recCount(p.id) > 0).length];
+      })
+    );
   }
 
   if (ql.includes('from "admins"')) {

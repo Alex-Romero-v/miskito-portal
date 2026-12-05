@@ -59,78 +59,77 @@ export default async function AdminDashboardPage() {
   const approvedCount = approvedRows[0]?.value ?? 0;
   const purgeReadyCount = purgeReadyRows[0]?.value ?? 0;
 
+  const totalActivePrompts = unitStats.reduce((acc, u) => acc + u.total_prompts, 0);
+
   const kpis = [
     {
-      label: "Frases cubiertas",
-      value: Number(coveredPrompts),
-      href: "/admin/revisar?status=approved",
-    },
-    {
-      label: "Verificadas por revisar",
+      label: "Por revisar",
       value: Number(verifiedCount),
-      href: "/admin/revisar?status=verified",
+      href: "/admin/revisar",
     },
     {
-      label: "Aprobadas para exportar",
+      label: "Aprobadas",
       value: Number(approvedCount),
       href: "/admin/exportar",
     },
     {
-      label: "Crudos listos para purga",
-      value: Number(purgeReadyCount),
-      href: "/admin/privacidad",
+      label: totalActivePrompts > 0 ? `Frases de ${totalActivePrompts}` : "Frases",
+      value: Number(coveredPrompts),
+      href: "/admin/frases",
     },
   ];
 
   return (
     <section className="section-block">
-      <p className="eyebrow">Panel general.</p>
-      <h1 className="h2">Estado de la recopilación</h1>
+      <h1 className="admin-title">Inicio</h1>
 
-      <div className="kpi-grid mt-6">
+      <div className="kpi-grid-3 mt-4">
         {kpis.map((k) => (
-          <Link key={k.label} href={k.href} className="card kpi-card">
-            <span className="kpi-num">{k.value}</span>
-            <span className="kpi-label">{k.label}</span>
+          <Link key={k.href} href={k.href} className="kpi-tile">
+            <strong>{k.value}</strong>
+            <span>{k.label}</span>
           </Link>
         ))}
       </div>
 
-      <p className="lead mt-6">
-        Los audios originales se verifican con SHA-256 y solo se purgan físicamente tras anonimizar o confirmar «ELIMINAR».
-      </p>
+      {Number(purgeReadyCount) > 0 && (
+        <p className="small-copy mt-4">
+          {Number(purgeReadyCount)} voces originales listas para borrar ·{" "}
+          <Link href="/admin/exportar#privacidad">Privacidad</Link>
+        </p>
+      )}
 
-      <div className="card mt-6">
-        <h2 className="h3">Cobertura por unidad</h2>
-        {unitStats.length === 0 ? (
-          <p className="small-copy mt-2">Sin unidades activas todavía.</p>
-        ) : (
-          <div className="unit-list mt-4">
-            {unitStats.map((u) => {
-              const ratio =
-                u.total_prompts > 0
-                  ? Math.min(1, u.recorded_prompts / u.total_prompts)
-                  : 0;
-              return (
-                <div key={u.unit_id} className="unit-row">
-                  <div className="row-between">
-                    <strong>{u.unit_id}</strong>
-                    <span className="small-copy">
-                      {u.recorded_prompts} / {u.total_prompts}
-                    </span>
-                  </div>
-                  <div className="progress-track mt-2" aria-hidden="true">
-                    <div
-                      className="progress-fill"
-                      style={{ transform: `scaleX(${ratio})` }}
-                    />
-                  </div>
+      <h2 className="h3 mt-6">Avance por tema</h2>
+      {unitStats.length === 0 ? (
+        <p className="small-copy mt-2">
+          Sin frases activas. <Link href="/admin/frases">Importar frases</Link>
+        </p>
+      ) : (
+        <div className="unit-list mt-4">
+          {unitStats.map((u) => {
+            const ratio =
+              u.total_prompts > 0
+                ? Math.min(1, u.recorded_prompts / u.total_prompts)
+                : 0;
+            return (
+              <div key={u.unit_id} className="unit-row">
+                <div className="row-between">
+                  <span className="small-copy">{u.unit_id}</span>
+                  <span className="small-copy">
+                    {u.recorded_prompts} / {u.total_prompts}
+                  </span>
                 </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                <div className="progress-track mt-1" aria-hidden="true">
+                  <div
+                    className="progress-fill"
+                    style={{ transform: `scaleX(${ratio})` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }

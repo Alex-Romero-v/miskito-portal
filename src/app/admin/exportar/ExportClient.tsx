@@ -10,6 +10,8 @@ interface ExportClientProps {
   approvedIds: string[];
   approvedCount: number;
   totalBytes: number;
+  purgeCount?: number;
+  children?: React.ReactNode;
 }
 
 interface ManifestItem {
@@ -100,9 +102,16 @@ export default function ExportClient({
   approvedIds,
   approvedCount,
   totalBytes,
+  purgeCount = 0,
+  children,
 }: ExportClientProps) {
   const router = useRouter();
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("approved");
+  const [privacyOpen, setPrivacyOpen] = useState(false);
+
+  useEffect(() => {
+    if (window.location.hash === "#privacidad") setPrivacyOpen(true);
+  }, []);
   const [unitId, setUnitId] = useState("");
   const [contributor, setContributor] = useState("");
   const [fromDate, setFromDate] = useState("");
@@ -331,51 +340,63 @@ export default function ExportClient({
 
   return (
     <section className="section-block">
-      <p className="eyebrow">Respaldo y exportación.</p>
-      <h1 className="h2">Descargar grabaciones y metadatos</h1>
+      <h1 className="admin-title">Exportar</h1>
 
-      <div className="card mt-6">
-        <p className="lead">
-          Coinciden <strong>{filteredCount} grabaciones</strong> (
-          {formatMb(filteredBytes)}) con los filtros actuales.
+      <label className="field-label mt-4" htmlFor="exp-status">
+        Qué grabaciones
+      </label>
+      <select
+        id="exp-status"
+        className="input-ctrl"
+        value={statusFilter}
+        onChange={(e) => setStatusFilter(e.target.value)}
+      >
+        <option value="approved">Aprobadas</option>
+        <option value="anonymized">Anonimizadas</option>
+        <option value="verified">Pendientes de revisar</option>
+        <option value="rejected">Rechazadas</option>
+        <option value="all">Todas</option>
+      </select>
+
+      <p className="small-copy mt-3">
+        {filteredCount} grabaciones · {formatMb(filteredBytes)}
+      </p>
+
+      <div className="stack-2 mt-3">
+        <button
+          type="button"
+          className="btn-primary btn-full"
+          disabled={zipRunning || filteredCount === 0}
+          onClick={() => void handleBrowserZipExport()}
+        >
+          {zipRunning ? "Preparando ZIP…" : "Descargar ZIP"}
+        </button>
+        <a
+          href={`/api/admin/export/manifest?${buildFilterQuery({ format: "csv", limit: "all" })}`}
+          className="btn-secondary btn-full"
+          download="voz_miskito_manifiesto.csv"
+        >
+          Descargar lista (CSV)
+        </a>
+      </div>
+
+      {zipProgress && (
+        <p className="text-ok small-copy mt-3" role="status">
+          {zipProgress}
         </p>
+      )}
+      {zipError && (
+        <p className="text-danger small-copy mt-3" role="alert">
+          {zipError}
+        </p>
+      )}
 
-        <div className="form-row-2 mt-4">
-          <div>
-            <label className="field-label" htmlFor="exp-status">
-              Estado
-            </label>
-            <select
-              id="exp-status"
-              className="input-ctrl"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-            >
-              <option value="all">Todos los estados</option>
-              <option value="approved">Aprobadas</option>
-              <option value="verified">Verificadas</option>
-              <option value="anonymized">Anonimizadas</option>
-              <option value="rejected">Rechazadas</option>
-              <option value="received">Recibidas</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="field-label" htmlFor="exp-contrib">
-              Colaborador (código anónimo)
-            </label>
-            <input
-              id="exp-contrib"
-              className="input-ctrl"
-              placeholder="Ej. VOZ-412"
-              value={contributor}
-              onChange={(e) => setContributor(e.target.value)}
-            />
-          </div>
-
+      <details className="fold mt-4">
+        <summary>Más filtros y formatos</summary>
+        <div className="form-row-2 mt-2">
           <div>
             <label className="field-label" htmlFor="export-unit">
-              Unidad (opcional)
+              Tema (unit_id)
             </label>
             <input
               id="export-unit"
@@ -385,10 +406,21 @@ export default function ExportClient({
               onChange={(e) => setUnitId(e.target.value)}
             />
           </div>
-
+          <div>
+            <label className="field-label" htmlFor="exp-contrib">
+              Código de colaborador
+            </label>
+            <input
+              id="exp-contrib"
+              className="input-ctrl"
+              placeholder="Ej. VOZ-412"
+              value={contributor}
+              onChange={(e) => setContributor(e.target.value)}
+            />
+          </div>
           <div>
             <label className="field-label" htmlFor="exp-from">
-              Desde fecha
+              Desde
             </label>
             <input
               id="exp-from"
@@ -398,10 +430,9 @@ export default function ExportClient({
               onChange={(e) => setFromDate(e.target.value)}
             />
           </div>
-
           <div>
             <label className="field-label" htmlFor="exp-to">
-              Hasta fecha
+              Hasta
             </label>
             <input
               id="exp-to"
@@ -412,98 +443,74 @@ export default function ExportClient({
             />
           </div>
         </div>
-
-        <label className="check-row mt-4">
+        <label className="check-row mt-2">
           <input
             type="checkbox"
             checked={includeDeleted}
             onChange={(e) => setIncludeDeleted(e.target.checked)}
           />
-          <span>Incluir grabaciones en papelera (borrado lógico)</span>
+          <span>Incluir papelera</span>
         </label>
+        <a
+          href={`/api/admin/export/manifest?${buildFilterQuery({ format: "json", download: "1", limit: "200" })}`}
+          className="link-btn"
+          download="export_manifest.json"
+        >
+          Descargar manifiesto JSON
+        </a>
+        <p className="small-copy mt-2">
+          El ZIP se arma en tu navegador en lotes (máx. 80 audios / 35 MB). Cada lote incluye metadata.json y metadata.csv con SHA-256.
+        </p>
+      </details>
 
-        <div className="row-actions mt-6">
+      <details
+        id="privacidad"
+        className="fold"
+        open={privacyOpen}
+        onToggle={(e) => setPrivacyOpen(e.currentTarget.open)}
+      >
+        <summary>
+          Privacidad{purgeCount > 0 ? ` · ${purgeCount} por borrar` : ""}
+        </summary>
+        <p className="small-copy mt-1">
+          Después de exportar y anonimizar en tu equipo: 1) márcalas como anonimizadas, 2) borra las voces originales.
+        </p>
+
+        <h2 className="h3 mt-4">1. Marcar como anonimizadas</h2>
+        <p className="small-copy mt-1">
+          {approvedCount} aprobadas ({formatMb(totalBytes)}).
+        </p>
+        <div className="row-actions mt-2">
+          <select
+            id="anon-engine"
+            aria-label="Motor utilizado"
+            className="input-ctrl flex-1"
+            value={engine}
+            onChange={(e) =>
+              setEngine(e.target.value as "seed_vc_v1_xlsr" | "rvc_v2_local")
+            }
+          >
+            <option value="seed_vc_v1_xlsr">seed_vc_v1_xlsr</option>
+            <option value="rvc_v2_local">rvc_v2_local</option>
+          </select>
           <button
             type="button"
-            className="btn-primary"
-            disabled={zipRunning || filteredCount === 0}
-            onClick={() => void handleBrowserZipExport()}
+            className="btn-secondary"
+            disabled={approvedIds.length === 0 || marking}
+            onClick={() => void handleMarkAnonymized()}
           >
-            {zipRunning
-              ? "Generando ZIP en tu navegador…"
-              : `Descargar lotes ZIP (${filteredCount})`}
+            {marking ? "Guardando…" : "Marcar"}
           </button>
-
-          <a
-            href={`/api/admin/export/manifest?${buildFilterQuery({ format: "csv", limit: "all" })}`}
-            className="btn-secondary"
-            download="voz_miskito_manifiesto.csv"
-          >
-            Manifiesto CSV
-          </a>
-
-          <a
-            href={`/api/admin/export/manifest?${buildFilterQuery({ format: "json", download: "1", limit: "200" })}`}
-            className="btn-secondary"
-            download="export_manifest.json"
-          >
-            Manifiesto JSON
-          </a>
         </div>
-
-        <p className="small-copy mt-3">
-          Los lotes ZIP se ensamblan directamente en tu navegador (máx. 80 audios / 35 MB por archivo) para evitar el límite de 10 segundos de Vercel gratuito. Cada ZIP incluye <code>metadata.json</code> y <code>metadata.csv</code> con los hashes SHA-256.
-        </p>
-
-        {zipProgress && (
-          <p className="text-ok mt-3" role="status">
-            {zipProgress}
-          </p>
-        )}
-        {zipError && (
-          <p className="text-danger mt-3" role="alert">
-            {zipError}
-          </p>
-        )}
-      </div>
-
-      <div className="card mt-6">
-        <h2 className="h3">Marcar lote aprobado como anonimizado</h2>
-        <p className="small-copy mt-2">
-          Actualmente hay <strong>{approvedCount}</strong> grabaciones aprobadas (
-          {formatMb(totalBytes)}). Usa esta acción solo cuando ya las hayas anonimizado localmente.
-        </p>
-
-        <label className="field-label mt-4" htmlFor="anon-engine">
-          Motor utilizado
-        </label>
-        <select
-          id="anon-engine"
-          className="input-ctrl input-sm"
-          value={engine}
-          onChange={(e) =>
-            setEngine(e.target.value as "seed_vc_v1_xlsr" | "rvc_v2_local")
-          }
-        >
-          <option value="seed_vc_v1_xlsr">seed_vc_v1_xlsr</option>
-          <option value="rvc_v2_local">rvc_v2_local</option>
-        </select>
-
-        <button
-          type="button"
-          className="btn-neutral mt-4"
-          disabled={approvedIds.length === 0 || marking}
-          onClick={() => void handleMarkAnonymized()}
-        >
-          {marking ? "Actualizando…" : "Marcar como anonimizadas"}
-        </button>
-
         {statusMsg && (
-          <p className="text-ok mt-3" role="status">
+          <p className="text-ok small-copy mt-2" role="status">
             {statusMsg}
           </p>
         )}
-      </div>
+
+        <h2 className="h3 mt-6">2. Borrar voces originales</h2>
+        {children}
+      </details>
     </section>
   );
 }

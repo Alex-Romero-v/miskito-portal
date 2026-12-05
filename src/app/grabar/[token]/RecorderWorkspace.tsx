@@ -1,7 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { STRINGS } from "@/lib/strings.es";
+import {
+  countDone,
+  filterPrompts,
+  mergeIds,
+  parseStoredIds,
+  pickNextPending,
+  sortPrompts,
+  summarizeUnits,
+  unitLabel,
+  type PromptStatusFilter,
+} from "@/lib/promptPicker";
 import type { QueuedRecordingMeta, SentRecordSummary } from "@/lib/offlineQueue";
 import type { DeviceInfo } from "@/lib/schema";
 import { generateClientUuid } from "@/lib/uuid";
@@ -29,9 +40,28 @@ interface RecorderWorkspaceProps {
   identity: StoredIdentity;
 }
 
-type Step = "record" | "review" | "thanks" | "free_form";
+type Step = "pick" | "record" | "review" | "thanks" | "free_form";
 
 const PROMPTS_CACHE_KEY_PREFIX = "vm_prompts_v1_";
+const DONE_CACHE_KEY_PREFIX = "vm_done_v1_";
+const SKIPPED_KEY_PREFIX = "vm_skipped_v1_";
+const PAGE_SIZE = 40;
+
+function readStoredIds(key: string): string[] {
+  try {
+    return parseStoredIds(localStorage.getItem(key));
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredIds(key: string, ids: Iterable<string>) {
+  try {
+    localStorage.setItem(key, JSON.stringify(Array.from(ids).slice(0, 5000)));
+  } catch {
+    // Sin localStorage: se pierde solo la marca visual, no las grabaciones
+  }
+}
 
 function pickRecorderMime(): string | null {
   if (typeof MediaRecorder === "undefined") return null;
@@ -128,14 +158,21 @@ export default function RecorderWorkspace({
   maxMs,
   identity,
 }: RecorderWorkspaceProps) {
-  const [step, setStep] = useState<Step>(
-    initialPrompts.length > 0 ? "record" : "thanks"
-  );
+  const [step, setStep] = useState<Step>("pick");
   const [mode, setMode] = useState<"guided" | "community_submission">("guided");
 
   const [promptsList, setPromptsList] = useState<PromptItem[]>(initialPrompts);
-  const [currentIdx, setCurrentIdx] = useState(0);
-  const [localAttempts, setLocalAttempts] = useState(0);
+  const [currentId, setCurrentId] = useState<string | null>(null);
+
+  // Explorar y elegir frases
+  const [query, setQuery] = useState("");
+  const [unitFilter, setUnitFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<PromptStatusFilter>("pending");
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [serverDoneIds, setServerDoneIds] = useState<string[]>([]);
+  const [sessionDoneIds, setSessionDoneIds] = useState<string[]>([]);
+  const [skippedIds, setSkippedIds] = useState<string[]>([]);
+  const [flashMsg, setFlashMsg] = useState<string | null>(null);
 
   // Aporte libre
   const [freeEs, setFreeEs] = useState("");
@@ -181,7 +218,64 @@ export default function RecorderWorkspace({
   const chunksRef = useRef<Blob[]>([]);
   const maxPeakRef = useRef<number>(0);
 
-  const currentPrompt = promptsList[currentIdx] ?? null;
+  const sortedPrompts = useMemo(() => sortPrompts(promptsList), [promptsList]);
+
+  const doneIds = useMemo(
+    () =>
+      mergeIds(
+        serverDoneIds,
+        sessionDoneIds,
+        queue.map((q) => q.prompt_id),
+        sentHistory.map((s) => s.prompt_id)
+      ),
+    [queue, sentHistory, serverDoneIds, sessionDoneIds]
+  );
+  const skippedSet = useMemo(() => new Set(skippedIds), [skippedIds]);
+
+  const units = useMemo(
+    () => summarizeUnits(sortedPrompts, doneIds),
+    [doneIds, sortedPrompts]
+  );
+  const doneTotal = useMemo(
+    () => countDone(sortedPrompts, doneIds),
+    [doneIds, sortedPrompts]
+  );
+  const baseForCounts = useMemo(
+    () => filterPrompts(sortedPrompts, { unit: unitFilter, query }, doneIds),
+    [doneIds, query, sortedPrompts, unitFilter]
+  );
+  const visiblePrompts = useMemo(
+    () =>
+      statusFilter === "all"
+        ? baseForCounts
+        : filterPrompts(baseForCounts, { status: statusFilter }, doneIds),
+    [baseForCounts, doneIds, statusFilter]
+  );
+  const pendingInView = useMemo(
+    () => baseForCounts.filter((p) => !doneIds.has(p.id)).length,
+    [baseForCounts, doneIds]
+  );
+
+  const currentPrompt =
+    (currentId ? sortedPrompts.find((p) => p.id === currentId) : null) ?? null;
+
+  /** Siguiente pendiente: primero dentro del tema elegido, luego en todas. */
+  const findNext = useCallback(
+    (fromId: string | null, extraDone?: string, extraSkipped?: string) => {
+      const done = extraDone ? new Set([...doneIds, extraDone]) : doneIds;
+      const skipped = extraSkipped
+        ? new Set([...skippedSet, extraSkipped])
+        : skippedSet;
+      const inUnit = unitFilter
+        ? sortedPrompts.filter((p) => p.unit_id === unitFilter)
+        : sortedPrompts;
+      return (
+        pickNextPending(inUnit, done, skipped, fromId) ??
+        (unitFilter ? pickNextPending(sortedPrompts, done, skipped, fromId) : null)
+      );
+    },
+    [doneIds, skippedSet, sortedPrompts, unitFilter]
+  );
 
   const checkStorageQuota = useCallback(async () => {
     if (typeof navigator === "undefined" || !navigator.storage?.estimate) return;
@@ -260,6 +354,12 @@ export default function RecorderWorkspace({
       reveals.forEach((el) => el.classList.add("is-in"));
     }
 
+    // Precarga de módulos diferidos: así quedan disponibles (y en caché del SW)
+    // antes de que el colaborador se quede sin señal.
+    void import("@/lib/webmDuration").catch(() => {});
+    void import("@/lib/wavRecorder").catch(() => {});
+    void import("@/lib/offlineQueue").catch(() => {});
+
     void (async () => {
       const { get: idbGet, set: idbSet } = await import("idb-keyval");
       if (initialPrompts.length > 0) {
@@ -272,7 +372,6 @@ export default function RecorderWorkspace({
         ).catch(() => undefined);
         if (cached && cached.length > 0) {
           setPromptsList(cached);
-          setStep("record");
         }
       }
 
@@ -300,6 +399,32 @@ export default function RecorderWorkspace({
       document.removeEventListener("visibilitychange", onVis);
     };
   }, [checkStorageQuota, initialPrompts, refreshQueueState, syncQueue, token]);
+
+  // Frases ya grabadas (servidor + caché local) y saltadas
+  useEffect(() => {
+    setServerDoneIds(readStoredIds(DONE_CACHE_KEY_PREFIX + token));
+    setSkippedIds(readStoredIds(SKIPPED_KEY_PREFIX + token));
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    let active = true;
+    const qs = new URLSearchParams({
+      token,
+      contributor_id: identity.contributor_id,
+    });
+    fetch(`/api/contribute/session?${qs.toString()}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { done_prompt_ids?: unknown } | null) => {
+        if (!active || !data || !Array.isArray(data.done_prompt_ids)) return;
+        const ids = data.done_prompt_ids.filter(
+          (x): x is string => typeof x === "string"
+        );
+        setServerDoneIds(ids);
+        writeStoredIds(DONE_CACHE_KEY_PREFIX + token, ids);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [identity.contributor_id, token]);
 
   // Avisar antes de cerrar si hay pendientes
   useEffect(() => {
@@ -349,8 +474,13 @@ export default function RecorderWorkspace({
       mime: string,
       usedMode: "mediarecorder" | "wav_fallback"
     ) => {
-      const { ensureWebmDuration } = await import("@/lib/webmDuration");
-      const fixedBlob = await ensureWebmDuration(rawBlob, durationMs);
+      let fixedBlob = rawBlob;
+      try {
+        const { ensureWebmDuration } = await import("@/lib/webmDuration");
+        fixedBlob = await ensureWebmDuration(rawBlob, durationMs);
+      } catch {
+        // Sin el módulo (p. ej. sin conexión y sin caché): se usa el audio tal cual
+      }
       const baseMime =
         (mime || fixedBlob.type || "audio/webm").split(";")[0] || "audio/webm";
 
@@ -405,6 +535,7 @@ export default function RecorderWorkspace({
 
   const startRecording = async () => {
     setWarningMsg(null);
+    setFlashMsg(null);
     setMicDenied(false);
     setClipped(false);
     maxPeakRef.current = 0;
@@ -562,19 +693,57 @@ export default function RecorderWorkspace({
   };
 
   const handleRetry = () => {
-    setLocalAttempts((n) => n + 1);
     setWarningMsg(null);
     setStep("record");
   };
 
-  const handleSkip = () => {
-    setLocalAttempts(0);
+  const resetTake = () => {
     setWarningMsg(null);
-    if (currentIdx + 1 < promptsList.length) {
-      setCurrentIdx((i) => i + 1);
-      setStep("record");
+    setMicDenied(false);
+    setRecordedBlob(null);
+    setElapsedMs(0);
+    setLevel(0);
+    setClipped(false);
+  };
+
+  const openPrompt = (id: string) => {
+    resetTake();
+    setFlashMsg(null);
+    setMode("guided");
+    setCurrentId(id);
+    setStep("record");
+    window.scrollTo(0, 0);
+  };
+
+  const openNextPending = () => {
+    const next = findNext(currentId);
+    if (next) {
+      openPrompt(next.id);
     } else {
       setStep("thanks");
+    }
+  };
+
+  const backToList = () => {
+    if (isRecording) return;
+    resetTake();
+    setFlashMsg(null);
+    setMode("guided");
+    setStep("pick");
+  };
+
+  const handleSkip = () => {
+    if (isRecording || !currentPrompt) return;
+    const skippedId = currentPrompt.id;
+    const nextSkipped = Array.from(new Set([...skippedIds, skippedId]));
+    setSkippedIds(nextSkipped);
+    writeStoredIds(SKIPPED_KEY_PREFIX + token, nextSkipped);
+    const next = findNext(skippedId, undefined, skippedId);
+    if (next) {
+      openPrompt(next.id);
+      setFlashMsg(STRINGS.picker.skippedFlash);
+    } else {
+      backToList();
     }
   };
 
@@ -634,7 +803,6 @@ export default function RecorderWorkspace({
         ? STRINGS.recorder.savedOnPhone
         : STRINGS.recorder.offlineNotice
     );
-    setLocalAttempts(0);
     setWarningMsg(null);
     setRecordedBlob(null);
 
@@ -642,12 +810,27 @@ export default function RecorderWorkspace({
       setFreeEs("");
       setFreeMi("");
       setMode("guided");
-      setStep(promptsList.length > 0 ? "record" : "thanks");
-    } else if (currentIdx + 1 < promptsList.length) {
-      setCurrentIdx((i) => i + 1);
-      setStep("record");
+      setStep("pick");
+      setFlashMsg(STRINGS.picker.freeSentFlash);
+    } else if (promptId) {
+      setSessionDoneIds((prev) => Array.from(new Set([...prev, promptId])));
+      if (skippedIds.includes(promptId)) {
+        const nextSkipped = skippedIds.filter((id) => id !== promptId);
+        setSkippedIds(nextSkipped);
+        writeStoredIds(SKIPPED_KEY_PREFIX + token, nextSkipped);
+      }
+      const next = findNext(promptId, promptId);
+      if (next) {
+        resetTake();
+        setCurrentId(next.id);
+        setStep("record");
+        setFlashMsg(STRINGS.picker.sentFlash);
+        window.scrollTo(0, 0);
+      } else {
+        setStep("thanks");
+      }
     } else {
-      setStep("thanks");
+      setStep("pick");
     }
 
     if (navigator.onLine) {
@@ -658,9 +841,7 @@ export default function RecorderWorkspace({
   const pendingCount = queue.length;
   const failedCount = queue.filter((q) => q.attempts > 0).length;
   const progressRatio =
-    promptsList.length > 0
-      ? Math.min(1, (currentIdx + 1) / promptsList.length)
-      : 1;
+    sortedPrompts.length > 0 ? Math.min(1, doneTotal / sortedPrompts.length) : 0;
 
   return (
     <div className="collab-root">
@@ -690,23 +871,188 @@ export default function RecorderWorkspace({
           </div>
         )}
 
+        {step === "pick" && (
+          <section className="section-block">
+            <div className="row-between">
+              <h1 className="h3">{STRINGS.picker.title}</h1>
+              <span className="small-copy">
+                {STRINGS.picker.progress(doneTotal, sortedPrompts.length)}
+              </span>
+            </div>
+            <div className="progress-track mt-2" aria-hidden="true">
+              <div
+                className="progress-fill"
+                style={{ transform: `scaleX(${progressRatio})` }}
+              />
+            </div>
+
+            {flashMsg && (
+              <p className="text-ok mt-3" role="status">
+                {flashMsg}
+              </p>
+            )}
+
+            <div className="stack-2 mt-4">
+              <button
+                type="button"
+                className="btn-primary btn-full"
+                disabled={doneTotal >= sortedPrompts.length}
+                onClick={openNextPending}
+              >
+                {STRINGS.picker.nextBtn}
+              </button>
+              <button
+                type="button"
+                className="btn-secondary btn-full"
+                onClick={() => {
+                  setFlashMsg(null);
+                  setStep("free_form");
+                }}
+              >
+                + {STRINGS.recorder.freeModeTab}
+              </button>
+            </div>
+
+            {sortedPrompts.length > 0 && (
+              <>
+                <div className="picker-filters mt-6">
+                  <label className="sr-only" htmlFor="pick-search">
+                    {STRINGS.picker.searchLabel}
+                  </label>
+                  <input
+                    id="pick-search"
+                    type="search"
+                    className="input-ctrl"
+                    placeholder={STRINGS.picker.searchPlaceholder}
+                    value={query}
+                    autoComplete="off"
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      setVisibleCount(PAGE_SIZE);
+                    }}
+                  />
+                  {units.length > 1 && (
+                    <>
+                      <label className="sr-only" htmlFor="pick-unit">
+                        {STRINGS.picker.unitLabel}
+                      </label>
+                      <select
+                        id="pick-unit"
+                        className="input-ctrl"
+                        value={unitFilter}
+                        onChange={(e) => {
+                          setUnitFilter(e.target.value);
+                          setVisibleCount(PAGE_SIZE);
+                        }}
+                      >
+                        <option value="">{STRINGS.picker.allUnits}</option>
+                        {units.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.label} ({u.done}/{u.total})
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  )}
+                  <div
+                    className="segmented"
+                    role="tablist"
+                    aria-label={STRINGS.picker.statusLabel}
+                  >
+                    {(
+                      [
+                        ["pending", STRINGS.picker.tabPending(pendingInView)],
+                        [
+                          "done",
+                          STRINGS.picker.tabDone(baseForCounts.length - pendingInView),
+                        ],
+                        ["all", STRINGS.picker.tabAll],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        role="tab"
+                        aria-selected={statusFilter === key}
+                        className={`segmented-btn ${statusFilter === key ? "segmented-btn-active" : ""}`}
+                        onClick={() => {
+                          setStatusFilter(key);
+                          setVisibleCount(PAGE_SIZE);
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {visiblePrompts.length === 0 ? (
+                  <p className="small-copy mt-4">
+                    {query.trim()
+                      ? STRINGS.picker.noResults
+                      : statusFilter === "pending"
+                        ? STRINGS.picker.allDoneHere
+                        : STRINGS.picker.noneDone}
+                  </p>
+                ) : (
+                  <ul className="prompt-list mt-4">
+                    {visiblePrompts.slice(0, visibleCount).map((p) => {
+                      const done = doneIds.has(p.id);
+                      return (
+                        <li key={p.id}>
+                          <button
+                            type="button"
+                            className="prompt-row"
+                            onClick={() => openPrompt(p.id)}
+                          >
+                            <span className="prompt-row-text">
+                              <span className="prompt-row-mi">{p.text_mi}</span>
+                              <span className="prompt-row-es">{p.text_es}</span>
+                            </span>
+                            <span
+                              className={done ? "prompt-row-done" : "prompt-row-go"}
+                              aria-label={done ? STRINGS.picker.doneMark : undefined}
+                            >
+                              {done ? "✓" : "›"}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                {visiblePrompts.length > visibleCount && (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-full mt-4"
+                    onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}
+                  >
+                    {STRINGS.picker.moreBtn(visiblePrompts.length - visibleCount)}
+                  </button>
+                )}
+              </>
+            )}
+
+            {sortedPrompts.length === 0 && (
+              <div className="card mt-6">
+                <h2 className="h3">{STRINGS.recorder.emptyTitle}</h2>
+                <p className="small-copy mt-2">{STRINGS.recorder.emptyBody}</p>
+              </div>
+            )}
+          </section>
+        )}
+
         {step === "free_form" && (
           <section className="section-block">
-            <p className="eyebrow">{STRINGS.recorder.freeModeTab}.</p>
+            <div className="nav-row">
+              <button type="button" className="link-btn" onClick={backToList}>
+                ‹ {STRINGS.picker.backBtn}
+              </button>
+            </div>
+            <h1 className="h3 mt-2">{STRINGS.recorder.freeModeTab}</h1>
+            <p className="small-copy mt-1">{STRINGS.picker.freeHelp}</p>
             <div className="card mt-4">
-              <label className="field-label" htmlFor="free-es">
-                {STRINGS.recorder.freeEsLabel}
-              </label>
-              <input
-                id="free-es"
-                className="input-ctrl"
-                maxLength={200}
-                value={freeEs}
-                onChange={(e) => setFreeEs(e.target.value)}
-                placeholder="Ej. Buenos días"
-              />
-
-              <label className="field-label mt-4" htmlFor="free-mi">
+              <label className="field-label" htmlFor="free-mi">
                 {STRINGS.recorder.freeMiLabel}
               </label>
               <input
@@ -718,29 +1064,30 @@ export default function RecorderWorkspace({
                 placeholder="Escribe la frase en miskito"
               />
 
-              <div className="row-actions mt-4">
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => {
-                    setMode("guided");
-                    setStep("record");
-                  }}
-                >
-                  Volver
-                </button>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={!freeEs.trim() || !freeMi.trim()}
-                  onClick={() => {
-                    setMode("community_submission");
-                    setStep("record");
-                  }}
-                >
-                  {STRINGS.recorder.freeContinueBtn}
-                </button>
-              </div>
+              <label className="field-label mt-4" htmlFor="free-es">
+                {STRINGS.recorder.freeEsLabel}
+              </label>
+              <input
+                id="free-es"
+                className="input-ctrl"
+                maxLength={200}
+                value={freeEs}
+                onChange={(e) => setFreeEs(e.target.value)}
+                placeholder="Ej. Buenos días"
+              />
+
+              <button
+                type="button"
+                className="btn-primary btn-full mt-6"
+                disabled={!freeEs.trim() || !freeMi.trim()}
+                onClick={() => {
+                  resetTake();
+                  setMode("community_submission");
+                  setStep("record");
+                }}
+              >
+                {STRINGS.recorder.freeContinueBtn}
+              </button>
             </div>
           </section>
         )}
@@ -749,47 +1096,57 @@ export default function RecorderWorkspace({
           <section className="section-block">
             {mode === "guided" && !currentPrompt ? (
               <div className="card">
-                <h2 className="h2">{STRINGS.recorder.emptyTitle}</h2>
-                <p className="lead mt-2">{STRINGS.recorder.emptyBody}</p>
+                <h2 className="h3">{STRINGS.recorder.emptyTitle}</h2>
+                <p className="small-copy mt-2">{STRINGS.recorder.emptyBody}</p>
                 <button
                   type="button"
-                  className="btn-primary mt-4"
-                  onClick={() => setStep("free_form")}
+                  className="btn-primary btn-full mt-4"
+                  onClick={backToList}
                 >
-                  {STRINGS.recorder.freeModeTab}
+                  {STRINGS.picker.backBtn}
                 </button>
               </div>
             ) : (
               <>
-                {mode === "guided" && (
-                  <div className="progress-head">
-                    <span className="small-copy">
-                      {STRINGS.recorder.counter(
-                        currentIdx + 1,
-                        promptsList.length
-                      )}
-                    </span>
+                <div className="nav-row">
+                  <button
+                    type="button"
+                    className="link-btn"
+                    disabled={isRecording}
+                    onClick={backToList}
+                  >
+                    ‹ {STRINGS.picker.backBtn}
+                  </button>
+                  {mode === "guided" && (
                     <button
                       type="button"
                       className="link-btn"
-                      onClick={() => setStep("free_form")}
+                      disabled={isRecording}
+                      onClick={handleSkip}
                     >
-                      + {STRINGS.recorder.freeModeTab}
+                      {STRINGS.recorder.skipBtn} ›
                     </button>
-                  </div>
+                  )}
+                </div>
+
+                {flashMsg && (
+                  <p className="text-ok small-copy" role="status">
+                    {flashMsg}
+                  </p>
                 )}
 
-                {mode === "guided" && (
-                  <div className="progress-track" aria-hidden="true">
-                    <div
-                      className="progress-fill"
-                      style={{ transform: `scaleX(${progressRatio})` }}
-                    />
-                  </div>
-                )}
-
-                <div className="card mt-4">
-                  <p className="prompt-es">
+                <div className="card mt-2">
+                  {mode === "guided" && currentPrompt ? (
+                    <p className="prompt-unit">
+                      {unitLabel(currentPrompt.unit_id)}
+                      {doneIds.has(currentPrompt.id)
+                        ? ` · ${STRINGS.picker.alreadyDone}`
+                        : ""}
+                    </p>
+                  ) : (
+                    <p className="prompt-unit">{STRINGS.recorder.freeModeTab}</p>
+                  )}
+                  <p className="prompt-es mt-1">
                     {mode === "guided" ? currentPrompt?.text_es : freeEs}
                   </p>
                   <h2 className="prompt-mi mt-2">
@@ -902,19 +1259,6 @@ export default function RecorderWorkspace({
                       {formatSeconds(elapsedMs)} / 0:15
                     </p>
                     <p className="small-copy mt-1">{STRINGS.recorder.hint}</p>
-
-                    {localAttempts >= 5 && mode === "guided" && (
-                      <div className="mt-4">
-                        <p className="small-copy">{STRINGS.recorder.skipHint}</p>
-                        <button
-                          type="button"
-                          className="btn-secondary mt-2"
-                          onClick={handleSkip}
-                        >
-                          {STRINGS.recorder.skipBtn}
-                        </button>
-                      </div>
-                    )}
                   </div>
                 )}
               </>
@@ -1018,17 +1362,24 @@ export default function RecorderWorkspace({
               </div>
             )}
 
-            <div className="row-actions mt-6">
+            <div className="stack-2 mt-6">
               <button
                 type="button"
-                className="btn-primary"
-                onClick={() => setStep("free_form")}
+                className="btn-primary btn-full"
+                onClick={backToList}
               >
-                {STRINGS.recorder.freeModeTab}
+                {STRINGS.picker.seeAllBtn}
               </button>
               <button
                 type="button"
-                className="btn-secondary"
+                className="btn-secondary btn-full"
+                onClick={() => setStep("free_form")}
+              >
+                + {STRINGS.recorder.freeModeTab}
+              </button>
+              <button
+                type="button"
+                className="link-btn"
                 onClick={() => setSheetOpen(true)}
               >
                 {STRINGS.queueSheet.title}

@@ -2,21 +2,24 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
 
 const NAV_ITEMS = [
-  { href: "/admin", label: "Tablero" },
+  { href: "/admin", label: "Inicio" },
   { href: "/admin/revisar", label: "Revisar" },
   { href: "/admin/frases", label: "Frases" },
   { href: "/admin/enlaces", label: "Enlaces" },
   { href: "/admin/exportar", label: "Exportar" },
-  { href: "/admin/privacidad", label: "Privacidad" },
 ];
+
+function isActive(pathname: string, href: string): boolean {
+  if (href === "/admin") return pathname === "/admin";
+  if (href === "/admin/exportar" && pathname === "/admin/privacidad") return true;
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
 
 export default function AdminNav({ email }: { email: string }) {
   const pathname = usePathname();
   const router = useRouter();
-  const [menuOpen, setMenuOpen] = useState(false);
 
   if (pathname === "/admin/login") return null;
 
@@ -28,46 +31,32 @@ export default function AdminNav({ email }: { email: string }) {
 
   return (
     <header className="top-bar admin-bar">
-      <div className="admin-bar-left">
-        <span className="top-bar-title">Voz Miskito · Admin</span>
-        <span className="admin-email-chip">{email}</span>
-      </div>
+      <span className="top-bar-title">Voz Miskito</span>
 
-      <div className="admin-bar-right">
-        <button
-          type="button"
-          className="btn-secondary btn-compact"
-          aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((o) => !o)}
-        >
-          Secciones
-        </button>
-        <button
-          type="button"
-          className="btn-primary btn-compact"
-          onClick={handleLogout}
-        >
-          Salir
-        </button>
-      </div>
+      <nav className="admin-tabs" aria-label="Administración">
+        {NAV_ITEMS.map((item) => {
+          const active = isActive(pathname, item.href);
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              className={`admin-tab ${active ? "admin-tab-active" : ""}`}
+              aria-current={active ? "page" : undefined}
+            >
+              {item.label}
+            </Link>
+          );
+        })}
+      </nav>
 
-      {menuOpen && (
-        <nav className="admin-drawer" aria-label="Secciones de administración">
-          {NAV_ITEMS.map((item) => {
-            const active = pathname === item.href;
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`drawer-link ${active ? "drawer-link-active" : ""}`}
-                onClick={() => setMenuOpen(false)}
-              >
-                {item.label}
-              </Link>
-            );
-          })}
-        </nav>
-      )}
+      <button
+        type="button"
+        className="link-btn"
+        title={email}
+        onClick={() => void handleLogout()}
+      >
+        Salir
+      </button>
     </header>
   );
 }

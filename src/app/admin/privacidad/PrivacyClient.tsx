@@ -76,49 +76,51 @@ export default function PrivacyClient({ items }: { items: PurgeCandidate[] }) {
   };
 
   return (
-    <section className="section-block">
-      <p className="eyebrow">Privacidad biométrica.</p>
-      <h1 className="h2">Purga física de voces originales</h1>
-      <p className="lead mt-2">
-        Solo se muestran grabaciones en estado <strong>anonymized</strong> que aún conservan el archivo original en R2.
-      </p>
-
-      <div className="row-actions mt-6">
-        <button
-          type="button"
-          className="btn-secondary"
-          onClick={() => void handleDryRun()}
-        >
-          Ver qué se borraría
-        </button>
-        <button
-          type="button"
-          className="btn-danger"
-          disabled={items.length === 0}
-          onClick={() => setDialogOpen(true)}
-        >
-          Eliminar voces originales ({items.length})
-        </button>
-      </div>
+    <div className="mt-2">
+      {items.length === 0 ? (
+        <p className="small-copy">No hay voces originales pendientes de borrar.</p>
+      ) : (
+        <>
+          <p className="small-copy">
+            {items.length} archivos originales ya anonimizados o en papelera. Borrarlos no se puede deshacer.
+          </p>
+          <div className="review-card-actions mt-3">
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => void handleDryRun()}
+            >
+              Simular
+            </button>
+            <button
+              type="button"
+              className="btn-danger"
+              onClick={() => setDialogOpen(true)}
+            >
+              Borrar ({items.length})
+            </button>
+          </div>
+        </>
+      )}
 
       {dryRunInfo && (
-        <p className="small-copy mt-4" role="status">
+        <p className="small-copy mt-3" role="status">
           {dryRunInfo}
         </p>
       )}
       {resultMsg && (
-        <p className="text-ok mt-4" role="status">
+        <p className="text-ok small-copy mt-3" role="status">
           {resultMsg}
         </p>
       )}
       {failedIds.length > 0 && (
-        <div className="card mt-4">
-          <p className="text-danger">
-            Fallaron {failedIds.length} archivos al borrar en R2.
+        <div className="mt-3">
+          <p className="text-danger small-copy">
+            Fallaron {failedIds.length} archivos al borrar.
           </p>
           <button
             type="button"
-            className="btn-secondary mt-3"
+            className="btn-secondary btn-compact mt-2"
             disabled={running}
             onClick={() => void executePurge(failedIds)}
           >
@@ -127,37 +129,25 @@ export default function PrivacyClient({ items }: { items: PurgeCandidate[] }) {
         </div>
       )}
 
-      {items.length === 0 ? (
-        <div className="card mt-6">
-          <p className="lead">No hay archivos crudos pendientes de purga.</p>
-        </div>
-      ) : (
-        <div className="table-wrap mt-6">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Código</th>
-                <th>Frase (miskito)</th>
-                <th>Motor</th>
-                <th>Tamaño</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((item) => (
-                <tr key={item.id}>
-                  <td>{item.anon_code}</td>
-                  <td>{item.text_mi}</td>
-                  <td>{item.anon_engine ?? "—"}</td>
-                  <td>
+      {items.length > 0 && (
+        <details className="fold mt-3">
+          <summary>Ver lista</summary>
+          <ul className="mini-list">
+            {items.map((item) => (
+              <li key={item.id} className="mini-row">
+                <div className="mini-row-main">
+                  <span>{item.text_mi}</span>
+                  <span className="small-copy">
+                    {item.anon_code} · {item.anon_engine ?? "—"}
                     {item.raw_mi_bytes
-                      ? `${Math.round(item.raw_mi_bytes / 1024)} KB`
-                      : "—"}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                      ? ` · ${Math.round(item.raw_mi_bytes / 1024)} KB`
+                      : ""}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
 
       {dialogOpen && (
@@ -168,10 +158,10 @@ export default function PrivacyClient({ items }: { items: PurgeCandidate[] }) {
           aria-label="Confirmar eliminación de voces originales"
         >
           <div className="sheet-panel">
-            <h2 className="h3">Confirmar purga definitiva</h2>
+            <h2 className="h3">Borrar voces originales</h2>
             <p className="lead mt-3">
               Se borrarán {items.length} archivos.{" "}
-              <strong>No se puede deshacer.</strong> Escribe ELIMINAR para continuar.
+              <strong>No se puede deshacer.</strong> Escribe ELIMINAR para confirmar.
             </p>
             <input
               type="text"
@@ -198,12 +188,12 @@ export default function PrivacyClient({ items }: { items: PurgeCandidate[] }) {
                 disabled={confirmText !== "ELIMINAR" || running}
                 onClick={() => void executePurge()}
               >
-                {running ? "Eliminando…" : "Confirmar purga"}
+                {running ? "Borrando…" : "Borrar"}
               </button>
             </div>
           </div>
         </div>
       )}
-    </section>
+    </div>
   );
 }
