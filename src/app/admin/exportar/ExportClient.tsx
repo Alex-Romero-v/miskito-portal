@@ -1,17 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { zipSync } from "fflate";
+import Link from "next/link";
 import { buildCsv } from "@/lib/csv";
 import { sha256Hex } from "@/lib/sha256";
 
 interface ExportClientProps {
-  approvedIds: string[];
+  approvedIds?: string[];
   approvedCount: number;
   totalBytes: number;
   purgeCount?: number;
-  children?: React.ReactNode;
 }
 
 interface ManifestItem {
@@ -111,19 +109,11 @@ function triggerDownload(blob: Blob, filename: string) {
 }
 
 export default function ExportClient({
-  approvedIds,
   approvedCount,
   totalBytes,
   purgeCount = 0,
-  children,
 }: ExportClientProps) {
-  const router = useRouter();
   const [statusFilter, setStatusFilter] = useState("approved");
-  const [privacyOpen, setPrivacyOpen] = useState(false);
-
-  useEffect(() => {
-    if (window.location.hash === "#privacidad") setPrivacyOpen(true);
-  }, []);
   const [unitId, setUnitId] = useState("");
   const [contributor, setContributor] = useState("");
   const [fromDate, setFromDate] = useState("");
@@ -138,11 +128,6 @@ export default function ExportClient({
   const [zipProgress, setZipProgress] = useState<string | null>(null);
   const [zipError, setZipError] = useState<string | null>(null);
 
-  const [engine, setEngine] = useState<"seed_vc_v1_xlsr" | "rvc_v2_local">(
-    "seed_vc_v1_xlsr"
-  );
-  const [marking, setMarking] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const buildFilterQuery = useCallback(
     (extra?: Record<string, string>) => {
@@ -183,6 +168,8 @@ export default function ExportClient({
    * del administrador, sin chocar con el límite de 10 s de Vercel Hobby.
    */
   const handleBrowserZipExport = async () => {
+    // fflate solo se descarga al pulsar «Descargar ZIP» (no pesa en la carga de la página)
+    const { zipSync } = await import("fflate");
     if (zipRunning) return;
     setZipRunning(true);
     setZipError(null);
@@ -323,44 +310,17 @@ export default function ExportClient({
     }
   };
 
-  const handleMarkAnonymized = async () => {
-    if (approvedIds.length === 0 || marking) return;
-    if (
-      !window.confirm(
-        `¿Marcar ${approvedIds.length} grabaciones aprobadas como anonimizadas con ${engine}?`
-      )
-    ) {
-      return;
-    }
-    setMarking(true);
-    setStatusMsg(null);
-    try {
-      const res = await fetch("/api/admin/recordings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ids: approvedIds,
-          status: "anonymized",
-          anon_engine: engine,
-        }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { updated: number };
-        setStatusMsg(`Se marcaron ${data.updated} grabaciones como anonimizadas.`);
-        router.refresh();
-      } else {
-        setStatusMsg("No se pudo actualizar el estado en lote.");
-      }
-    } finally {
-      setMarking(false);
-    }
-  };
-
   return (
-    <section className="section-block">
-      <h1 className="admin-title">Exportar</h1>
+    <section className="screen">
+      <header className="page-head">
+        <div>
+          <h1 className="admin-title">Exportar</h1>
+          <p>Descarga los audios con su texto y metadatos para anonimizarlos en tu equipo.</p>
+        </div>
+      </header>
 
-      <label className="field-label mt-4" htmlFor="exp-status">
+      <div className="panel">
+      <label className="field-label" htmlFor="exp-status">
         Qué grabaciones
       </label>
       <select
@@ -376,8 +336,8 @@ export default function ExportClient({
         <option value="all">Todas</option>
       </select>
 
-      <p className="small-copy mt-3">
-        {filteredCount} grabaciones · {formatMb(filteredBytes)}
+      <p className="mt-3">
+        <strong>{filteredCount}</strong> grabaciones <span className="small-copy">· {formatMb(filteredBytes)}</span>
       </p>
 
       <div className="stack-2 mt-3">
@@ -408,6 +368,8 @@ export default function ExportClient({
           {zipError}
         </p>
       )}
+
+      </div>
 
       <details className="fold mt-4">
         <summary>Más filtros y formatos</summary>
@@ -481,54 +443,20 @@ export default function ExportClient({
         </p>
       </details>
 
-      <details
-        id="privacidad"
-        className="fold"
-        open={privacyOpen}
-        onToggle={(e) => setPrivacyOpen(e.currentTarget.open)}
-      >
-        <summary>
-          Privacidad{purgeCount > 0 ? ` · ${purgeCount} por borrar` : ""}
-        </summary>
-        <p className="small-copy mt-1">
-          Después de exportar y anonimizar en tu equipo: 1) márcalas como anonimizadas, 2) borra las voces originales.
-        </p>
-
-        <h2 className="h3 mt-4">1. Marcar como anonimizadas</h2>
-        <p className="small-copy mt-1">
-          {approvedCount} aprobadas ({formatMb(totalBytes)}).
-        </p>
-        <div className="row-actions mt-2">
-          <select
-            id="anon-engine"
-            aria-label="Motor utilizado"
-            className="input-ctrl flex-1"
-            value={engine}
-            onChange={(e) =>
-              setEngine(e.target.value as "seed_vc_v1_xlsr" | "rvc_v2_local")
-            }
-          >
-            <option value="seed_vc_v1_xlsr">seed_vc_v1_xlsr</option>
-            <option value="rvc_v2_local">rvc_v2_local</option>
-          </select>
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={approvedIds.length === 0 || marking}
-            onClick={() => void handleMarkAnonymized()}
-          >
-            {marking ? "Guardando…" : "Marcar"}
-          </button>
+      <div className="panel mt-6">
+        <div className="row-between">
+          <div>
+            <h2 className="panel-title" style={{ marginBottom: 2 }}>Siguiente paso: privacidad</h2>
+            <p className="small-copy">
+              Marca las grabaciones como anonimizadas y borra las voces originales en Privacidad
+              {purgeCount > 0 ? ` (${purgeCount} por borrar)` : ""}.
+            </p>
+          </div>
+          <Link href="/admin/privacidad" className="btn-secondary btn-compact">
+            Privacidad
+          </Link>
         </div>
-        {statusMsg && (
-          <p className="text-ok small-copy mt-2" role="status">
-            {statusMsg}
-          </p>
-        )}
-
-        <h2 className="h3 mt-6">2. Borrar voces originales</h2>
-        {children}
-      </details>
+      </div>
     </section>
   );
 }

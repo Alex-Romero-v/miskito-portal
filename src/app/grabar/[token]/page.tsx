@@ -18,10 +18,10 @@ export default async function RecordPage({
   if (!token || token.length < 6 || token.length > 64) {
     return (
       <main className="page-shell">
-        <section className="section-block">
+        <section className="screen screen-center">
           <p className="eyebrow">{STRINGS.appName}.</p>
-          <h1 className="h2">{STRINGS.invalidLinkTitle}</h1>
-          <p className="lead">{STRINGS.invalidLinkBody}</p>
+          <h1 className="title-xl">{STRINGS.invalidLinkTitle}</h1>
+          <p className="lead mt-3">{STRINGS.invalidLinkBody}</p>
         </section>
       </main>
     );
@@ -43,10 +43,10 @@ export default async function RecordPage({
   ) {
     return (
       <main className="page-shell">
-        <section className="section-block">
+        <section className="screen screen-center">
           <p className="eyebrow">{STRINGS.appName}.</p>
-          <h1 className="h2">{STRINGS.invalidLinkTitle}</h1>
-          <p className="lead">{STRINGS.invalidLinkBody}</p>
+          <h1 className="title-xl">{STRINGS.invalidLinkTitle}</h1>
+          <p className="lead mt-3">{STRINGS.invalidLinkBody}</p>
         </section>
       </main>
     );
@@ -64,8 +64,10 @@ export default async function RecordPage({
     .from(prompts)
     .where(eq(prompts.isActive, true))
     .orderBy(asc(prompts.unitId), asc(prompts.orderIndex), asc(prompts.id))
-    // v3: el colaborador explora y elige; se envían todas las activas (con tope de seguridad).
-    .limit(500);
+    // v3: el colaborador explora y elige; se envían todas las activas.
+    // v5: el tope de 500 recortaba en silencio el banco de frases («1/500»); se sube a 3000
+    // (≈ 12 KB gzip por cada 500 frases; la lista del cliente está virtualizada).
+    .limit(3000);
 
   return (
     <Recorder

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DeviceInfo } from "@/lib/schema";
+import { unitLabel } from "@/lib/promptPicker";
 
 interface RecordingRow {
   id: string;
@@ -30,18 +31,16 @@ interface RecordingRow {
   invite_link_label: string | null;
 }
 
-/** Filtro principal: solo tres opciones. El resto queda en «Avanzado». */
-const MAIN_FILTERS = [
-  { key: "verified", label: "Pendientes" },
+/** Un solo filtro simple. «Papelera» muestra también las borradas lógicamente. */
+const FILTERS = [
+  { key: "verified", label: "Por revisar" },
   { key: "approved", label: "Aprobadas" },
   { key: "rejected", label: "Rechazadas" },
-];
-
-const ADVANCED_FILTERS = [
   { key: "anonymized", label: "Anonimizadas" },
   { key: "received", label: "Recibidas (sin verificar)" },
   { key: "uploading", label: "Subiendo" },
   { key: "all", label: "Todas" },
+  { key: "trash", label: "Todas + papelera" },
 ];
 
 const STATUS_LABELS: Record<string, string> = {
@@ -60,7 +59,9 @@ export default function ReviewClient({
 }) {
   const [statusFilter, setStatusFilter] = useState(initialStatus);
   const [unitFilter, setUnitFilter] = useState("");
-  const [includeDeleted, setIncludeDeleted] = useState(false);
+  const includeDeleted = statusFilter === "trash";
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [items, setItems] = useState<RecordingRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -85,30 +86,64 @@ export default function ReviewClient({
   const safeIdx = Math.min(selectedIdx, Math.max(0, items.length - 1));
   const selected = items[safeIdx] ?? null;
 
+  const buildQuery = useCallback(
+    (cursor?: string) => {
+      const qs = new URLSearchParams();
+      qs.set("status", statusFilter === "trash" ? "all" : statusFilter);
+      if (unitFilter.trim()) qs.set("unit_id", unitFilter.trim());
+      if (includeDeleted) qs.set("include_deleted", "1");
+      if (cursor) qs.set("cursor", cursor);
+      return qs.toString();
+    },
+    [includeDeleted, statusFilter, unitFilter]
+  );
+
+  /** Paginación por cursor (30 por página): el DOM nunca carga cientos de grabaciones de golpe. */
+  const loadMore = useCallback(async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await fetch(`/api/admin/recordings?${buildQuery(nextCursor)}`);
+      if (!res.ok) throw new Error("fetch_failed");
+      const data = (await res.json()) as { items: RecordingRow[]; next_cursor?: string | null };
+      setItems((prev) => {
+        const seen = new Set(prev.map((r) => r.id));
+        return [...prev, ...data.items.filter((r) => !seen.has(r.id))];
+      });
+      setNextCursor(data.next_cursor ?? null);
+    } catch {
+      setActionError("No se pudieron cargar más grabaciones.");
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [buildQuery, loadingMore, nextCursor]);
+
   const loadList = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     setActionError(null);
     try {
-      const qs = new URLSearchParams();
-      if (statusFilter) qs.set("status", statusFilter);
-      if (unitFilter.trim()) qs.set("unit_id", unitFilter.trim());
-      if (includeDeleted) qs.set("include_deleted", "1");
-      const res = await fetch(`/api/admin/recordings?${qs.toString()}`);
+      const res = await fetch(`/api/admin/recordings?${buildQuery()}`);
       if (!res.ok) throw new Error("fetch_failed");
-      const data = (await res.json()) as { items: RecordingRow[] };
+      const data = (await res.json()) as { items: RecordingRow[]; next_cursor?: string | null };
       setItems(data.items);
+      setNextCursor(data.next_cursor ?? null);
       setSelectedIdx(0);
     } catch {
       setErrorMsg("No se pudieron cargar las grabaciones.");
     } finally {
       setLoading(false);
     }
-  }, [includeDeleted, statusFilter, unitFilter]);
+  }, [buildQuery]);
 
   useEffect(() => {
     void loadList();
   }, [loadList]);
+
+  // Si se revisó todo lo cargado pero quedan más en el servidor, traer la siguiente página
+  useEffect(() => {
+    if (!loading && items.length === 0 && nextCursor) void loadList();
+  }, [items.length, loadList, loading, nextCursor]);
 
   useEffect(() => {
     if (!selected) {
@@ -302,206 +337,166 @@ export default function ReviewClient({
     }
   };
 
-  const isMainFilter = MAIN_FILTERS.some((f) => f.key === statusFilter);
-
   return (
-    <section className="section-block">
-      <h1 className="admin-title">Revisar</h1>
-
-      <div className="segmented mt-4" role="tablist" aria-label="Estado">
-        {MAIN_FILTERS.map((f) => (
-          <button
-            key={f.key}
-            type="button"
-            role="tab"
-            aria-selected={statusFilter === f.key}
-            className={`segmented-btn ${statusFilter === f.key ? "segmented-btn-active" : ""}`}
-            onClick={() => setStatusFilter(f.key)}
-          >
-            {f.label}
-          </button>
-        ))}
-      </div>
-
-      <details className="fold mt-3" open={!isMainFilter || includeDeleted || Boolean(unitFilter)}>
-        <summary>Avanzado</summary>
-        <div className="stack-2 mt-2">
-          <label className="field-label" htmlFor="rev-other-status">
-            Otro estado
+    <section className="screen">
+      <header className="page-head">
+        <div>
+          <h1 className="admin-title">Revisar</h1>
+          <p>Escucha cada grabación, corrige el texto si hace falta y decide.</p>
+        </div>
+        <div className="review-toolbar">
+          <label className="sr-only" htmlFor="rev-filter">
+            Mostrar
           </label>
           <select
-            id="rev-other-status"
+            id="rev-filter"
             className="input-ctrl"
-            value={isMainFilter ? "" : statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value || "verified")}
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
           >
-            <option value="">—</option>
-            {ADVANCED_FILTERS.map((f) => (
+            {FILTERS.map((f) => (
               <option key={f.key} value={f.key}>
                 {f.label}
               </option>
             ))}
           </select>
-          <label className="field-label mt-2" htmlFor="rev-unit">
-            Tema (unit_id)
-          </label>
-          <input
-            id="rev-unit"
-            type="text"
-            className="input-ctrl"
-            placeholder="Ej. unidad_01"
-            value={unitFilter}
-            onChange={(e) => setUnitFilter(e.target.value)}
-          />
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={includeDeleted}
-              onChange={(e) => setIncludeDeleted(e.target.checked)}
-            />
-            <span>Mostrar también la papelera</span>
-          </label>
         </div>
-      </details>
+      </header>
 
-      {loading && <p className="small-copy mt-4">Cargando…</p>}
+      {loading && <p className="small-copy">Cargando…</p>}
       {errorMsg && (
-        <div className="card mt-4">
-          <p className="text-danger">{errorMsg}</p>
-          <button
-            type="button"
-            className="btn-secondary mt-3"
-            onClick={() => void loadList()}
-          >
+        <div className="notice notice-danger">
+          <p>{errorMsg}</p>
+          <button type="button" className="btn-secondary btn-compact mt-3" onClick={() => void loadList()}>
             Reintentar
           </button>
         </div>
       )}
 
       {!loading && !errorMsg && items.length === 0 && (
-        <p className="small-copy mt-6">Nada por aquí. 🎉</p>
+        <div className="empty-state">
+          <p className="title-m">Nada por aquí.</p>
+          <p className="mt-2">
+            {statusFilter === "verified"
+              ? "No quedan grabaciones por revisar. ¡Buen trabajo!"
+              : "No hay grabaciones con este filtro."}
+          </p>
+        </div>
       )}
 
       {!loading && selected && (
-        <div className="card mt-4">
-          <div className="row-between">
-            <span className="small-copy">
-              <strong>{selected.anon_code}</strong>
-              {selected.raw_mi_ms
-                ? ` · ${(selected.raw_mi_ms / 1000).toFixed(1)} s`
-                : ""}
-              {statusFilter === "all" || !isMainFilter
-                ? ` · ${STATUS_LABELS[selected.status] ?? selected.status}`
-                : ""}
-            </span>
-            <span className="small-copy">
-              {safeIdx + 1} / {items.length}
-            </span>
-          </div>
-          {(!selected.sha256_verified || selected.deleted_at) && (
-            <p className="mt-1">
-              {!selected.sha256_verified && (
-                <span className="badge-warn">Sin verificar</span>
-              )}{" "}
-              {selected.deleted_at && <span className="badge-danger">En papelera</span>}
-            </p>
-          )}
+        <div className="review-layout">
+          <div className="review-card">
+            <div className="row-between">
+              <div className="review-meta">
+                <strong>{selected.anon_code}</strong>
+                {selected.raw_mi_ms ? <span>{(selected.raw_mi_ms / 1000).toFixed(1)} s</span> : null}
+                {selected.unit_id ? <span>· {unitLabel(selected.unit_id)}</span> : null}
+                {statusFilter !== "verified" && (
+                  <span className="badge">{STATUS_LABELS[selected.status] ?? selected.status}</span>
+                )}
+                {!selected.sha256_verified && <span className="badge-warn">Sin verificar</span>}
+                {selected.deleted_at && <span className="badge-danger">En papelera</span>}
+              </div>
+              <span className="small-copy nowrap" aria-live="polite">
+                {safeIdx + 1} de {items.length}
+                {nextCursor ? "+" : ""}
+              </span>
+            </div>
 
-          {audioUrl ? (
-            <div className="player-row mt-4">
-              <audio
-                ref={audioRef}
-                src={audioUrl}
-                preload="metadata"
-                onTimeUpdate={(e) => {
-                  const el = e.currentTarget;
-                  const dur =
-                    Number.isFinite(el.duration) && el.duration > 0
-                      ? el.duration
-                      : (selected.raw_mi_ms ?? 1000) / 1000;
-                  setProgress(dur > 0 ? Math.min(1, el.currentTime / dur) : 0);
-                }}
-                onEnded={() => setIsPlaying(false)}
-              />
+            <p className="review-text-mi">{selected.text_mi}</p>
+
+            {audioUrl ? (
+              <div className="player-row">
+                <audio
+                  ref={audioRef}
+                  src={audioUrl}
+                  preload="metadata"
+                  onTimeUpdate={(e) => {
+                    const el = e.currentTarget;
+                    const dur =
+                      Number.isFinite(el.duration) && el.duration > 0
+                        ? el.duration
+                        : (selected.raw_mi_ms ?? 1000) / 1000;
+                    setProgress(dur > 0 ? Math.min(1, el.currentTime / dur) : 0);
+                  }}
+                  onEnded={() => setIsPlaying(false)}
+                />
+                <button
+                  type="button"
+                  className="play-circle"
+                  onClick={togglePlay}
+                  aria-label={isPlaying ? "Pausar" : "Reproducir"}
+                >
+                  {isPlaying ? "❚❚" : "▶"}
+                </button>
+                <div
+                  className="progress-track flex-1 seek-track"
+                  onClick={handleSeek}
+                  onKeyDown={handleSeekKeyDown}
+                  role="slider"
+                  aria-label="Posición del audio"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(progress * 100)}
+                  tabIndex={0}
+                >
+                  <div className="progress-fill" style={{ transform: `scaleX(${progress})` }} />
+                </div>
+                <button
+                  type="button"
+                  className="btn-secondary btn-compact"
+                  aria-label={`Velocidad ${playbackRate}×`}
+                  onClick={() => {
+                    const nextRate = playbackRate === 1 ? 0.75 : 1;
+                    setPlaybackRate(nextRate);
+                    if (audioRef.current) audioRef.current.playbackRate = nextRate;
+                  }}
+                >
+                  {playbackRate}×
+                </button>
+              </div>
+            ) : (
+              <p className="small-copy mt-4">
+                {selected.raw_mi_key ? "Preparando audio…" : "El audio original ya fue borrado."}
+              </p>
+            )}
+
+            <label className="field-label mt-4" htmlFor="rev-mi">
+              Miskito
+            </label>
+            <input id="rev-mi" className="input-ctrl" value={editMi} onChange={(e) => setEditMi(e.target.value)} />
+
+            <label className="field-label mt-3" htmlFor="rev-es">
+              Español
+            </label>
+            <input id="rev-es" className="input-ctrl" value={editEs} onChange={(e) => setEditEs(e.target.value)} />
+
+            {actionError && (
+              <p className="text-danger small-copy mt-3" role="alert">
+                {actionError}
+              </p>
+            )}
+
+            <div className="review-card-actions mt-4">
               <button
                 type="button"
-                className="play-circle"
-                onClick={togglePlay}
-                aria-label={isPlaying ? "Pausar" : "Reproducir"}
+                className="btn-secondary btn-xl btn-reject"
+                disabled={saving}
+                onClick={() => void applyDecision("rejected")}
               >
-                {isPlaying ? "❚❚" : "▶"}
+                Rechazar
               </button>
-              <div
-                className="progress-track flex-1 seek-track"
-                onClick={handleSeek}
-                onKeyDown={handleSeekKeyDown}
-                role="slider"
-                aria-label="Posición del audio"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(progress * 100)}
-                tabIndex={0}
+              <button
+                type="button"
+                className="btn-primary btn-xl btn-approve"
+                disabled={saving}
+                onClick={() => void applyDecision("approved")}
               >
-                <div
-                  className="progress-fill"
-                  style={{ transform: `scaleX(${progress})` }}
-                />
-              </div>
+                Aprobar
+              </button>
             </div>
-          ) : (
-            <p className="small-copy mt-4">
-              {selected.raw_mi_key
-                ? "Preparando audio…"
-                : "El audio original ya fue borrado."}
-            </p>
-          )}
 
-          <label className="field-label mt-4" htmlFor="rev-mi">
-            Miskito
-          </label>
-          <input
-            id="rev-mi"
-            className="input-ctrl"
-            value={editMi}
-            onChange={(e) => setEditMi(e.target.value)}
-          />
-
-          <label className="field-label mt-3" htmlFor="rev-es">
-            Español
-          </label>
-          <input
-            id="rev-es"
-            className="input-ctrl"
-            value={editEs}
-            onChange={(e) => setEditEs(e.target.value)}
-          />
-
-          {actionError && (
-            <p className="text-danger small-copy mt-3" role="alert">
-              {actionError}
-            </p>
-          )}
-
-          <div className="review-card-actions mt-4">
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={saving}
-              onClick={() => void applyDecision("rejected")}
-            >
-              Rechazar
-            </button>
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={saving}
-              onClick={() => void applyDecision("approved")}
-            >
-              Aprobar
-            </button>
-          </div>
-
-          {items.length > 1 && (
             <div className="row-between mt-2">
               <button
                 type="button"
@@ -520,123 +515,114 @@ export default function ReviewClient({
                 Siguiente ›
               </button>
             </div>
-          )}
 
-          <details className="fold mt-2">
-            <summary>Más opciones</summary>
-            <label className="field-label mt-2" htmlFor="rev-gloss">
-              Glosa literal
-            </label>
-            <input
-              id="rev-gloss"
-              className="input-ctrl"
-              value={editGloss}
-              onChange={(e) => setEditGloss(e.target.value)}
-            />
-
-            <label className="field-label mt-3" htmlFor="rev-grammar">
-              Nota gramatical
-            </label>
-            <input
-              id="rev-grammar"
-              className="input-ctrl"
-              value={editGrammar}
-              onChange={(e) => setEditGrammar(e.target.value)}
-            />
-
-            <label className="field-label mt-3" htmlFor="rev-notes">
-              Notas de revisión
-            </label>
-            <input
-              id="rev-notes"
-              className="input-ctrl"
-              value={editNotes}
-              onChange={(e) => setEditNotes(e.target.value)}
-            />
-
-            <p className="small-copy mt-3">
-              {selected.raw_mi_mime ?? "—"}
-              {selected.raw_mi_bytes
-                ? ` · ${Math.round(selected.raw_mi_bytes / 1024)} KB`
-                : ""}
-              {` · ${selected.storage_provider}`}
-              {selected.sha256_verified ? " · SHA-256 ✓" : ""}
-              {selected.device_info?.ua_short
-                ? ` · ${selected.device_info.ua_short}`
-                : ""}
-              {selected.device_info?.connection
-                ? ` (${selected.device_info.connection})`
-                : ""}
-              {selected.invite_link_label ? ` · ${selected.invite_link_label}` : ""}
+            <p className="kbd-hint mt-2">
+              <kbd>Espacio</kbd> escuchar · <kbd>A</kbd> aprobar · <kbd>R</kbd> rechazar · <kbd>J</kbd>/<kbd>K</kbd>{" "}
+              siguiente/anterior
             </p>
 
-            <div className="row-actions mt-3">
-              <button
-                type="button"
-                className="btn-secondary btn-compact"
-                onClick={() => {
-                  const nextRate = playbackRate === 1 ? 0.75 : 1;
-                  setPlaybackRate(nextRate);
-                  if (audioRef.current) audioRef.current.playbackRate = nextRate;
-                }}
-              >
-                Velocidad {playbackRate}×
-              </button>
-              {selected.deleted_at ? (
+            <details className="fold mt-3">
+              <summary>Más opciones</summary>
+              <label className="field-label mt-2" htmlFor="rev-gloss">
+                Glosa literal
+              </label>
+              <input id="rev-gloss" className="input-ctrl" value={editGloss} onChange={(e) => setEditGloss(e.target.value)} />
+              <label className="field-label mt-3" htmlFor="rev-grammar">
+                Nota gramatical
+              </label>
+              <input
+                id="rev-grammar"
+                className="input-ctrl"
+                value={editGrammar}
+                onChange={(e) => setEditGrammar(e.target.value)}
+              />
+              <label className="field-label mt-3" htmlFor="rev-notes">
+                Notas de revisión
+              </label>
+              <input id="rev-notes" className="input-ctrl" value={editNotes} onChange={(e) => setEditNotes(e.target.value)} />
+              <label className="field-label mt-3" htmlFor="rev-unit">
+                Filtrar por tema (unit_id)
+              </label>
+              <input
+                id="rev-unit"
+                type="text"
+                className="input-ctrl"
+                placeholder="Ej. animales"
+                value={unitFilter}
+                onChange={(e) => setUnitFilter(e.target.value)}
+              />
+              <p className="small-copy mt-3">
+                {selected.raw_mi_mime ?? "—"}
+                {selected.raw_mi_bytes ? ` · ${Math.round(selected.raw_mi_bytes / 1024)} KB` : ""}
+                {` · ${selected.storage_provider}`}
+                {selected.sha256_verified ? " · SHA-256 ✓" : ""}
+                {selected.device_info?.ua_short ? ` · ${selected.device_info.ua_short}` : ""}
+                {selected.device_info?.connection ? ` (${selected.device_info.connection})` : ""}
+                {selected.invite_link_label ? ` · ${selected.invite_link_label}` : ""}
+              </p>
+              <div className="row-actions mt-3">
+                {selected.deleted_at ? (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-compact"
+                    disabled={saving}
+                    onClick={() => void handleRestore()}
+                  >
+                    Restaurar
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-compact text-danger"
+                    disabled={saving}
+                    onClick={() => void handleSoftDelete()}
+                  >
+                    Mover a papelera
+                  </button>
+                )}
+              </div>
+            </details>
+          </div>
+
+          {items.length > 1 && (
+            <aside className="review-side" aria-label="En esta lista">
+              <h2 className="small-copy mb-2">En esta lista</h2>
+              <ul className="mini-list">
+                {items.map((rec, idx) => (
+                  <li key={rec.id}>
+                    <button
+                      type="button"
+                      className="prompt-row"
+                      aria-current={idx === safeIdx ? "true" : undefined}
+                      onClick={() => {
+                        setSelectedIdx(idx);
+                        window.scrollTo(0, 0);
+                      }}
+                    >
+                      <span className="prompt-row-text">
+                        <span className="prompt-row-mi">{rec.text_mi}</span>
+                        <span className="prompt-row-es">
+                          {rec.anon_code}
+                          {rec.deleted_at ? " · papelera" : ""}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {nextCursor && (
                 <button
                   type="button"
-                  className="btn-secondary btn-compact"
-                  disabled={saving}
-                  onClick={() => void handleRestore()}
+                  className="btn-secondary btn-full mt-3"
+                  disabled={loadingMore}
+                  onClick={() => void loadMore()}
                 >
-                  Restaurar
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn-secondary btn-compact"
-                  disabled={saving}
-                  onClick={() => void handleSoftDelete()}
-                >
-                  Mover a papelera
+                  {loadingMore ? "Cargando…" : "Cargar más"}
                 </button>
               )}
-            </div>
-            <p className="small-copy mt-3">
-              Teclado: Espacio reproduce · A aprueba · R rechaza · J/K siguiente/anterior
-            </p>
-          </details>
+            </aside>
+          )}
         </div>
-      )}
-
-      {!loading && items.length > 1 && (
-        <>
-          <h2 className="small-copy mt-6">En esta lista</h2>
-          <ul className="mini-list mt-2">
-            {items.map((rec, idx) => (
-              <li key={rec.id}>
-                <button
-                  type="button"
-                  className="prompt-row"
-                  aria-current={idx === safeIdx ? "true" : undefined}
-                  onClick={() => {
-                    setSelectedIdx(idx);
-                    window.scrollTo(0, 0);
-                  }}
-                >
-                  <span className="prompt-row-text">
-                    <span className="prompt-row-mi">{rec.text_mi}</span>
-                    <span className="prompt-row-es">
-                      {rec.anon_code}
-                      {rec.deleted_at ? " · papelera" : ""}
-                    </span>
-                  </span>
-                  <span className="prompt-row-go">{idx === safeIdx ? "•" : "›"}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
       )}
     </section>
   );

@@ -260,6 +260,73 @@ const state = {
   rate_limits: new Map(),
 };
 
+// Banco grande de frases (520 en 15 temas reales) para probar la lista virtualizada.
+const BIG_UNITS = [
+  "adjetivos_y_oraciones", "animales", "dialogo_salud", "frases_basicas",
+  "frases_comunes", "lenguaje_teocratico", "ministerio_teocratico",
+  "partes_del_cuerpo_y_frases", "posesivos", "posesivos_partes_cuerpo",
+  "pronombres_atonos_e_irregulares", "pronombres_y_conjugaciones",
+  "saludos_y_basicos", "sustantivos", "verbos_infinitivos",
+];
+function makeBigPrompts() {
+  const base = new Date("2026-12-01T00:00:00Z").toISOString();
+  const out = [];
+  for (let i = 0; i < 520; i++) {
+    const unit = BIG_UNITS[i % BIG_UNITS.length];
+    out.push({
+      id: `big_${String(i).padStart(4, "0")}`,
+      unit_id: unit,
+      order_index: Math.floor(i / BIG_UNITS.length) + 1,
+      text_es: `Frase de prueba número ${i + 1} para el tema ${unit.replace(/_/g, " ")}.`,
+      text_mi: `Miskitu bila ${i + 1} ${unit.slice(0, 6)} ba wal kaikaia.`,
+      literal_gloss: null,
+      grammar_note: null,
+      phonetic_hint: i % 3 === 0 ? `mis-ki-tu ${i + 1}` : null,
+      conflict_group_id: null,
+      target_takes: 1,
+      is_active: true,
+      text_version: 1,
+      previous_text_mi: null,
+      previous_text_es: null,
+      text_updated_at: null,
+      created_at: base,
+      updated_at: base,
+    });
+  }
+  return out;
+}
+const BIG_PROMPTS = makeBigPrompts();
+// Enlace extra: /grabar/tkn_DEMO_GRANDE muestra solo el banco grande (e2e de lista virtualizada).
+const BIG_LINK_ID = "88888888-8888-4888-8888-888888888888";
+state.invite_links.push({
+  ...state.invite_links[0],
+  id: BIG_LINK_ID,
+  token: "tkn_DEMO_GRANDE",
+  label: "Prueba — banco grande",
+});
+let lastLinkToken = null;
+
+// Modo «datos grandes» (solo para auditoría de rendimiento, nunca en el e2e normal):
+// MOCK_BIG=1 añade las 520 frases al banco general y 300 grabaciones.
+if (process.env.MOCK_BIG === "1") {
+  state.prompts.push(...BIG_PROMPTS);
+  const template = state.recordings[0];
+  for (let i = 0; i < 300; i++) {
+    const hex = (i + 1).toString(16).padStart(12, "0");
+    state.recordings.push({
+      ...template,
+      id: `66666666-6666-4666-8666-${hex}`,
+      client_uuid: `77777777-7777-4777-8777-${hex}`,
+      prompt_id: `big_${String(i).padStart(4, "0")}`,
+      text_es: `Frase de prueba número ${i + 1}.`,
+      text_mi: `Miskitu bila ${i + 1}.`,
+      status: i % 4 === 0 ? "approved" : "verified",
+      recorded_at: new Date(Date.UTC(2026, 11, 2, 12, i % 60)).toISOString(),
+      created_at: new Date(Date.UTC(2026, 11, 2, 12, i % 60)).toISOString(),
+    });
+  }
+}
+
 function parseSelectColumns(query) {
   const m = query.match(/^select\s+([\s\S]+?)\s+from\s+/i);
   if (!m) return [];
@@ -411,15 +478,25 @@ function handleSql(query, params = []) {
       } else if (ql.includes('from "recordings"')) {
         if (ql.includes('"prompt_id" =') && params[0]) {
           row[c.name] = state.recordings.filter((r) => r.prompt_id === params[0]).length;
-        } else if (ql.includes("'verified'")) {
+        } else if (ql.includes("distinct")) {
+          row[c.name] = new Set(
+            state.recordings.filter((r) => !r.deleted_at && r.prompt_id).map((r) => r.prompt_id)
+          ).size;
+        } else if (params.includes("verified") || ql.includes("'verified'")) {
           row[c.name] = state.recordings.filter((r) => r.status === "verified").length;
-        } else if (ql.includes("'approved'")) {
+        } else if (params.includes("approved") || ql.includes("'approved'")) {
           row[c.name] = state.recordings.filter((r) => r.status === "approved").length;
-        } else if (ql.includes("'anonymized'")) {
-          row[c.name] = state.recordings.filter((r) => r.status === "anonymized").length;
+        } else if (params.includes("anonymized") || ql.includes("'anonymized'")) {
+          row[c.name] = state.recordings.filter(
+            (r) => (r.status === "anonymized" || r.deleted_at) && r.raw_mi_key
+          ).length;
         } else {
           row[c.name] = state.recordings.length;
         }
+      } else if (ql.includes('from "invite_links"')) {
+        row[c.name] = state.invite_links.filter(
+          (l) => l.is_active && (!l.expires_at || new Date(l.expires_at) > new Date())
+        ).length;
       } else {
         row[c.name] = 0;
       }
@@ -462,6 +539,7 @@ function handleSql(query, params = []) {
     let matched = state.invite_links;
     if (params.length > 0 && typeof params[0] === "string") {
       if (params[0].startsWith("tkn_")) {
+        lastLinkToken = params[0];
         matched = state.invite_links.filter((l) => l.token === params[0]);
       } else if (ql.includes('"id" =')) {
         matched = state.invite_links.filter((l) => l.id === params[0]);
@@ -482,6 +560,9 @@ function handleSql(query, params = []) {
       );
     }
     if (ql.includes('"is_active" =')) {
+      if (lastLinkToken === "tkn_DEMO_GRANDE" && !ql.includes("group by")) {
+        return formatResult(cols, BIG_PROMPTS);
+      }
       return formatResult(
         cols,
         state.prompts.filter((p) => p.is_active)
@@ -504,6 +585,7 @@ function handleSql(query, params = []) {
     const filteredRecs = statusParam
       ? state.recordings.filter((r) => r.status === statusParam)
       : state.recordings;
+
 
     // Resolver columnas respetando tabla de origen (recordings vs prompts)
     const rows = filteredRecs.map((r) => {

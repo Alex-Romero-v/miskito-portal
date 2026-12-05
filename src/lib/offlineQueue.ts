@@ -19,6 +19,8 @@ export interface QueuedRecordingMeta {
   attempts: number;
   last_error: string | null;
   next_retry_at: number;
+  /** v5: error que no se arregla reintentando (enlace revocado, datos inválidos). Se conserva igual. */
+  needs_attention?: boolean;
 }
 
 export interface QueuedRecording extends QueuedRecordingMeta {
@@ -44,6 +46,10 @@ const META_QUEUE_KEY = "vm_offline_meta_v2";
 const BLOB_KEY_PREFIX = "vm_offline_blob_";
 const SENT_KEY = "vm_sent_history_v1";
 const BACKOFF_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000];
+/** Errores permanentes: se reintenta cada hora, nunca se borra la grabación. */
+const PERMANENT_RETRY_MS = 60 * 60_000;
+/** Margen libre que exigimos antes de guardar un audio nuevo (además de 3× su tamaño). */
+const STORAGE_SAFETY_BYTES = 2 * 1024 * 1024;
 
 // Serializa mutaciones sobre META_QUEUE_KEY para evitar pérdida de elementos
 // si el usuario guarda una grabación mientras la sincronización actualiza la cola.
@@ -64,9 +70,103 @@ let activeSyncPromise: Promise<{
   remaining: number;
 }> | null = null;
 
+type SyncResult = { sentCount: number; failedCount: number; remaining: number };
+
+/**
+ * Si hay dos pestañas abiertas, solo una sube a la vez (Web Locks, Chrome ≥ 69).
+ * Si otra pestaña ya está subiendo, esta no hace nada (el servidor también es
+ * idempotente por client_uuid, así que nunca hay duplicados).
+ */
+async function withCrossTabLock(fn: () => Promise<SyncResult>): Promise<SyncResult> {
+  const locks = (globalThis.navigator as (Navigator & { locks?: LockManager }) | undefined)?.locks;
+  if (!locks?.request) return fn();
+  const holder: { result?: SyncResult } = {};
+  await locks.request("vm-upload-queue", { ifAvailable: true }, async (lock) => {
+    if (!lock) return;
+    holder.result = await fn();
+  });
+  if (holder.result) return holder.result;
+  const q = await getQueue();
+  return { sentCount: 0, failedCount: 0, remaining: q.length };
+}
+
 export function computeNextRetryDelay(attempts: number): number {
   const idx = Math.min(Math.max(0, attempts - 1), BACKOFF_MS.length - 1);
   return BACKOFF_MS[idx] ?? 300_000;
+}
+
+/**
+ * Retroceso exponencial con fluctuación («equal jitter»): entre 50 % y 100 % del
+ * retardo base, para que muchos teléfonos que recuperan señal a la vez no
+ * golpeen el servidor en el mismo segundo.
+ */
+export function computeRetryDelayWithJitter(
+  attempts: number,
+  random: () => number = Math.random
+): number {
+  const base = computeNextRetryDelay(attempts);
+  const r = Math.min(1, Math.max(0, random()));
+  return Math.round(base / 2 + (base / 2) * r);
+}
+
+/**
+ * ¿El error no se arregla reintentando enseguida? (enlace revocado, conflicto de
+ * identidad, datos rechazados, audio local perdido). La grabación NO se borra:
+ * se reintenta cada hora y se muestra como «con error» al colaborador.
+ */
+export function isPermanentUploadError(message: string): boolean {
+  if (message === "missing_local_blob") return true;
+  const m = message.match(/^(upload_url|confirm|storage_put)_(\d{3})$/);
+  if (!m) return false;
+  const status = Number(m[2]);
+  if (status === 408 || status === 425 || status === 429) return false;
+  if (m[1] === "confirm" && status === 400) return false; // p. ej. SHA distinto tras PUT cortado: se re-sube entero
+  return status === 400 || status === 403 || status === 404 || status === 410 || status === 413 || status === 422;
+}
+
+/** Milisegundos hasta el próximo reintento programado (null si la cola está vacía). */
+export function msUntilNextRetry(
+  queue: readonly Pick<QueuedRecordingMeta, "next_retry_at">[],
+  now = Date.now()
+): number | null {
+  if (queue.length === 0) return null;
+  let min = Infinity;
+  for (const q of queue) min = Math.min(min, q.next_retry_at);
+  return Math.max(0, min - now);
+}
+
+/** ¿Cabe un audio de `bytes` con margen? (estimate = navigator.storage.estimate()). */
+export function hasRoomFor(
+  estimate: { usage?: number; quota?: number } | null | undefined,
+  bytes: number
+): boolean {
+  if (!estimate || !estimate.quota) return true; // sin datos: no bloquear
+  const free = estimate.quota - (estimate.usage ?? 0);
+  return free >= bytes * 3 + STORAGE_SAFETY_BYTES;
+}
+
+async function assertStorageRoom(bytes: number): Promise<void> {
+  try {
+    const storage = (globalThis.navigator as Navigator | undefined)?.storage;
+    if (!storage?.estimate) return;
+    const est = await storage.estimate();
+    if (!hasRoomFor(est, bytes)) throw new StorageQuotaError();
+  } catch (err) {
+    if (err instanceof StorageQuotaError) throw err;
+    // estimate() no disponible o falló: seguimos y dejamos que IndexedDB decida
+  }
+}
+
+/** Pide al navegador que no borre IndexedDB si falta espacio (Chrome lo concede a PWAs/sitios usados). */
+export async function requestPersistentStorage(): Promise<boolean> {
+  try {
+    const storage = (globalThis.navigator as Navigator | undefined)?.storage;
+    if (!storage?.persist) return false;
+    if (storage.persisted && (await storage.persisted())) return true;
+    return await storage.persist();
+  } catch {
+    return false;
+  }
 }
 
 function isQuotaError(err: unknown): boolean {
@@ -133,6 +233,7 @@ export async function enqueueRecording(
     sha256?: string;
   }
 ): Promise<QueuedRecordingMeta[]> {
+  await assertStorageRoom(item.blob.size);
   const sha256 = item.sha256 ?? (await sha256Hex(item.blob));
   const { blob, ...metaFields } = item;
 
@@ -171,18 +272,22 @@ export async function enqueueRecording(
 export async function markRecordingAttemptFailed(
   clientUuid: string,
   errorMessage: string,
-  now = Date.now()
+  now = Date.now(),
+  random: () => number = Math.random
 ): Promise<QueuedRecordingMeta[]> {
   return withQueueLock(async () => {
     const current = await getQueue();
     const next = current.map((item) => {
       if (item.client_uuid !== clientUuid) return item;
       const attempts = item.attempts + 1;
+      const permanent = isPermanentUploadError(errorMessage);
       return {
         ...item,
         attempts,
         last_error: errorMessage,
-        next_retry_at: now + computeNextRetryDelay(attempts),
+        needs_attention: permanent,
+        next_retry_at:
+          now + (permanent ? PERMANENT_RETRY_MS : computeRetryDelayWithJitter(attempts, random)),
       };
     });
     await set(META_QUEUE_KEY, next);
@@ -304,10 +409,12 @@ export async function uploadSingleRecording(
     },
     timeoutMs
   );
-  if (!putRes.ok) {
+  // 409 en /api/contribute/upload-blob = el servidor ya tiene esta grabación confirmada:
+  // no es un fallo, se pasa directo a confirmar (idempotente por client_uuid).
+  if (!putRes.ok && putRes.status !== 409) {
     throw new Error(`storage_put_${putRes.status}`);
   }
-  if (urlData.provider === "vercel_blob") {
+  if (putRes.ok && urlData.provider === "vercel_blob") {
     try {
       const putJson = (await putRes.json()) as { url?: string };
       if (putJson.url) uploadedBlobUrl = putJson.url;
@@ -359,7 +466,7 @@ export async function processQueueSerial(
     return activeSyncPromise;
   }
 
-  const run = (async () => {
+  const run = withCrossTabLock(async () => {
     if (opts.force) {
       await resetRetryTimers();
     }
@@ -388,7 +495,7 @@ export async function processQueueSerial(
 
     const finalQueue = await getQueue();
     return { sentCount, failedCount, remaining: finalQueue.length };
-  })();
+  });
 
   activeSyncPromise = run;
   try {

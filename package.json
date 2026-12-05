@@ -21,7 +21,8 @@
     "seed:admin": "tsx tools/seed-admin.ts",
     "seed:prompts": "tsx tools/seed-prompts.ts",
     "purge:dry-run": "tsx tools/purge-dry-run.ts",
-    "export:cli": "node tools/download-all.mjs"
+    "export:cli": "node tools/download-all.mjs",
+    "perf": "node tools/perf-audit.mjs --base ${PERF_BASE_URL:-http://localhost:3142}"
   },
   "dependencies": {
     "@neondatabase/serverless": "^0.10.4",

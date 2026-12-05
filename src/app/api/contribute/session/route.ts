@@ -65,6 +65,14 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // v5 (aditivo): `fields=done` evita consultar y enviar frases que el grabador ya tiene.
+  if (req.nextUrl.searchParams.get("fields") === "done") {
+    return NextResponse.json(
+      { done_prompt_ids: Array.from(new Set(excludedPromptIds)) },
+      { headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
   const queue = await db
     .select({
       id: prompts.id,

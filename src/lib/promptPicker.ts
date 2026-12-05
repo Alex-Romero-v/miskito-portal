@@ -80,27 +80,47 @@ export function sortPrompts<T extends PickablePrompt>(list: readonly T[]): T[] {
   );
 }
 
+/** Texto normalizado en el que se busca (miskito, español, guía fonética y tema). */
+export function promptHaystack(prompt: PickablePrompt): string {
+  return normalizeText(
+    `${prompt.text_mi} ${prompt.text_es} ${prompt.phonetic_hint ?? ""} ${unitLabel(prompt.unit_id)}`
+  );
+}
+
+/**
+ * Índice id → texto normalizado. Se calcula una sola vez por lista para que
+ * cada tecla en el buscador no vuelva a normalizar cientos de frases (CPU lenta).
+ */
+export function buildSearchIndex(list: readonly PickablePrompt[]): Map<string, string> {
+  const index = new Map<string, string>();
+  for (const p of list) index.set(p.id, promptHaystack(p));
+  return index;
+}
+
 export function promptMatchesQuery(prompt: PickablePrompt, query: string): boolean {
   const q = normalizeText(query);
   if (!q) return true;
-  const haystack = normalizeText(
-    `${prompt.text_mi} ${prompt.text_es} ${prompt.phonetic_hint ?? ""} ${unitLabel(prompt.unit_id)}`
-  );
+  const haystack = promptHaystack(prompt);
   return q.split(" ").every((word) => haystack.includes(word));
 }
 
 export function filterPrompts<T extends PickablePrompt>(
   list: readonly T[],
   filter: PromptFilter,
-  doneIds: ReadonlySet<string>
+  doneIds: ReadonlySet<string>,
+  index?: ReadonlyMap<string, string>
 ): T[] {
   const status = filter.status ?? "all";
+  const q = normalizeText(filter.query ?? "");
+  const words = q ? q.split(" ") : [];
   return list.filter((p) => {
     if (filter.unit && p.unit_id !== filter.unit) return false;
     const done = doneIds.has(p.id);
     if (status === "pending" && done) return false;
     if (status === "done" && !done) return false;
-    return promptMatchesQuery(p, filter.query ?? "");
+    if (words.length === 0) return true;
+    const haystack = index?.get(p.id) ?? promptHaystack(p);
+    return words.every((word) => haystack.includes(word));
   });
 }
 

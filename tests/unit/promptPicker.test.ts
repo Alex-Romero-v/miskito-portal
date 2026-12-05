@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildSearchIndex,
   countDone,
   filterPrompts,
   mergeIds,
@@ -203,5 +204,21 @@ describe("mergeIds / parseStoredIds", () => {
     expect(parseStoredIds("{no json")).toEqual([]);
     expect(parseStoredIds('{"a":1}')).toEqual([]);
     expect(parseStoredIds('["x", 3, "", "y"]')).toEqual(["x", "y"]);
+  });
+});
+
+
+describe("v5: índice de búsqueda precalculado", () => {
+  const list = [
+    { id: "a", unit_id: "animales", order_index: 1, text_es: "El perro", text_mi: "Yul", phonetic_hint: null },
+    { id: "b", unit_id: "dialogo_salud", order_index: 1, text_es: "Me duele", text_mi: "Ai lukisa", phonetic_hint: null },
+  ];
+  it("da los mismos resultados con y sin índice", () => {
+    const idx = buildSearchIndex(list);
+    for (const q of ["perro", "DIÁLOGO", "lukisa", "zzz", ""]) {
+      expect(filterPrompts(list, { query: q }, new Set(), idx).map((p) => p.id)).toEqual(
+        filterPrompts(list, { query: q }, new Set()).map((p) => p.id)
+      );
+    }
   });
 });

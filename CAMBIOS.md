@@ -1,3 +1,58 @@
+# CAMBIOS — Portal Voz Miskito v5 (ronda Claude): arquitectura para gama baja, grabador estilo Apple y admin rediseñado
+
+Fecha: 2026-12-05 · Base: `19fe7af`. Informe detallado con cifras ANTES/DESPUÉS: **`INFORME_ARQUITECTURA_GAMA_BAJA.md`**.
+
+## 1. Arquitectura para teléfonos de gama baja (prioridad 1)
+- **Grabador dividido**: `RecorderWorkspace.tsx` 1.625 → 626 líneas; nuevos `workspace/useCapture.ts`, `workspace/useUploadQueue.ts`, `PickScreen`, `RecordScreen`, `ReviewScreen`, `FreeFormScreen`, `ThanksScreen`, `QueueSheet` (diferida), `icons.tsx`; `CategorySheet.tsx` + `CategoryIcon.tsx` (diferidas), `categoryColors.ts`.
+- **Lista virtualizada propia** (`src/components/VirtualList.tsx`): con 527 frases el DOM tiene 18 filas como máximo (antes 225+ y creciendo); búsqueda con índice precalculado + `useDeferredValue`.
+- **Sin destello de bienvenida** para quien vuelve (script en línea + esqueleto): CLS 0,409 → 0. Grabador importado estáticamente (un viaje de red menos en 3G).
+- **Captura de audio robusta** (`src/lib/audioCapture.ts`): códecs WebM/MP4/Ogg con respaldo WAV, errores clasificados (permiso, sin micrófono, ocupado, interrupción por llamada/pantalla/cambio de app, tamaño), límites del servidor, liberación de micrófono y `AudioContext`, medidor y cronómetro sin re-renderizar React, Blob fuera del estado.
+- **Cola sin conexión** (`src/lib/offlineQueue.ts`, mejorada): retroceso con fluctuación, temporizador de reintento, errores permanentes marcados sin borrar nada, 409 idempotente, bloqueo entre pestañas (Web Locks), control de cuota antes de guardar, `storage.persist()`, Background Sync opcional.
+- **Service worker v3** (`public/sw.js`): cachés versionadas y recortadas, página del grabador red-primero con copia sin conexión (máx. 3 enlaces), nunca `/api`, `/admin`, audio ni RSC; página «Sin conexión» clara.
+- Banco de frases: tope 500 → 3000 (el 500 recortaba en silencio; la captura de Alex mostraba «1/500»).
+- `fflate` solo al pulsar «Descargar ZIP». API `GET /api/contribute/session?fields=done` (aditivo).
+- Auditoría reproducible: `tools/perf-audit.mjs` + `tools/perf-budgets.json` (`npm run perf`, fuera de `npm test`).
+
+## 2. Grabador «estilo Apple» (prioridad 2)
+- Sistema visual nuevo (`globals.css` reescrito): pila de fuentes del sistema (0 KB), un acento azul, colores de tema solo como punto/detalle, radios coherentes, sin sombras pesadas, **modo oscuro**, `safe-area-inset`, animaciones de 150–300 ms solo con `transform`/`opacity`, pulso suave al grabar, hoja inferior que sube; nada de movimiento con `prefers-reduced-motion` o modo ligero.
+- **Chips de tema con el nombre completo** (se acabó «Adjetivos y…»): riel desplazable con desvanecido como indicador; hoja «Temas» con tarjetas grandes. Navegación de categorías y **Saltar** conservados (barra fija en todos los pasos, bloqueo al grabar, botón grande «Saltar frase»).
+- Una acción principal por pantalla: «Grabar la siguiente» (píldora) y «+ Aporte libre» como secundaria; progreso «302 de 527 grabadas» sin ruido; buscador y pestañas Pendientes/Grabadas/Todas más limpios.
+- Flujo elegir → grabar (botón rojo de 104 px) → «Escucha tu grabación.» → Enviar → siguiente. Estado de envíos en lenguaje sencillo («Esperando señal», «Nuevo intento en 30 s», «Nada se borra de tu teléfono hasta que el servidor confirma»).
+- Revisado a 320, 360 y 412 px, claro y oscuro (capturas en `ronda-claude-portal-v5/capturas-resultado/`).
+
+## 3. Administrador rediseñado (prioridad 3)
+- Navegación de 6 secciones (**Inicio, Revisar, Frases, Enlaces, Exportar, Privacidad**) con sección activa; arriba en escritorio, **barra inferior con iconos en móvil**; contador de «por revisar».
+- **Inicio**: «siguiente acción» sugerida, tarjetas de cifras (por revisar, aprobadas, frases pendientes, enlaces activos), avance por tema con nombres legibles.
+- **Revisar**: un solo filtro, tarjeta única con botones grandes Aprobar/Rechazar, atajos visibles en escritorio (Espacio, A, R, J/K), lista lateral en escritorio y **paginación «Cargar más»** (antes solo se veían 30).
+- **Privacidad** vuelve a ser sección propia (`/admin/privacidad`: marcar anonimizadas + purga); Exportar enlaza a ella. Frases y Enlaces con cabeceras claras y estados vacíos amistosos. Login con TOTP, aprobar/rechazar, importar/editar frases, enlaces, exportación ZIP/manifiesto y purga siguen igual.
+
+## 4. Archivos
+- **Nuevos**: `src/lib/audioCapture.ts`, `src/components/VirtualList.tsx`, `src/components/Sheet.tsx`, `src/app/grabar/[token]/{CategorySheet,CategoryIcon}.tsx`, `src/app/grabar/[token]/categoryColors.ts`, `src/app/grabar/[token]/workspace/*`, `src/app/admin/privacidad/AnonymizeStep.tsx`, `tools/perf-audit.mjs`, `tools/perf-budgets.json`, `tests/unit/offlineQueueV5.test.ts`, `tests/unit/audioCapture.test.ts`, `tests/e2e/v5.spec.ts`, `INFORME_ARQUITECTURA_GAMA_BAJA.md`.
+- **Modificados**: `RecorderWorkspace.tsx`, `Recorder.tsx`, `CategoryNav.tsx`, `grabar/[token]/page.tsx`, `src/lib/{offlineQueue,promptPicker,strings.es}.ts`, `public/sw.js`, `src/app/globals.css`, `src/app/layout.tsx`, `src/app/admin/{layout,AdminNav,page}.tsx`, `admin/revisar/ReviewClient.tsx`, `admin/exportar/{page,ExportClient}.tsx`, `admin/privacidad/page.tsx`, `admin/frases/PromptsClient.tsx`, `admin/enlaces/LinksClient.tsx`, `api/contribute/session/route.ts`, `tests/e2e/mock-neon-r2.cjs` (enlace `tkn_DEMO_GRANDE` con 520 frases, conteos reales, `MOCK_BIG=1`), `tests/unit/{offlineQueue,promptPicker}.test.ts`, `playwright.config.ts` (`workers: 1`: el mock tiene estado), `package.json` (script `perf`).
+
+## 5. Base de datos y API
+- **Sin migraciones** (no hizo falta ningún cambio de esquema). API compatible: solo se añadió el parámetro opcional `fields=done` en `/api/contribute/session`.
+
+## 6. Verificación (build en copia temporal sin `.env*`, mock de BD/almacenamiento)
+| Comando | Resultado |
+|---|---|
+| `npm run typecheck` | ✅ sin errores |
+| `npm run lint` | ✅ sin avisos |
+| `npm test` | ✅ 73/73 (11 archivos; 2 nuevos) |
+| `npm run test:e2e` | ✅ 15/15 (8 previas + 7 nuevas) |
+| `npm run build` | ✅ `/grabar/[token]` 120 kB First Load (102 kB compartidos de React/Next) |
+| Lighthouse accesibilidad | ✅ 100 en `/grabar`, `/admin`, `/admin/revisar`, `/admin/frases` |
+
+Nota para e2e local: el middleware anti-CSRF compara con `localhost`; usar `PLAYWRIGHT_BASE_URL=http://localhost:<puerto>` (no `127.0.0.1`).
+
+## 7. Pendientes
+- Probar en teléfonos reales (Android Go, iPhone) — no había dispositivo.
+- Paginar la API de `/admin/frases`; activar Skew Protection en Vercel. Ver §9 del informe.
+
+LISTO PARA DESPLEGAR: sí
+
+---
+
 # CAMBIOS — Portal Voz Miskito v5 (categorías visibles)
 
 Fecha: 2026-12-05 · Base: v4 (sin cambios en BD, API, admin ni lógica de grabación/subida/cola).

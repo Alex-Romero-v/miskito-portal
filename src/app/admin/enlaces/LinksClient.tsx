@@ -107,13 +107,15 @@ export default function LinksClient() {
   };
 
   return (
-    <section className="section-block">
-      <h1 className="admin-title">Enlaces</h1>
-      <p className="small-copy mt-1">
-        Comparte un enlace para que la gente grabe sin crear cuenta.
-      </p>
+    <section className="screen">
+      <header className="page-head">
+        <div>
+          <h1 className="admin-title">Enlaces</h1>
+          <p>Comparte un enlace para que la gente grabe sin crear cuenta.</p>
+        </div>
+      </header>
 
-      <form className="mt-4" onSubmit={(e) => void handleCreate(e)}>
+      <form className="panel" onSubmit={(e) => void handleCreate(e)}>
         <label className="field-label" htmlFor="link-label">
           Nombre del enlace
         </label>
@@ -219,7 +221,9 @@ export default function LinksClient() {
       )}
 
       {items.length === 0 ? (
-        <p className="small-copy mt-6">Aún no hay enlaces.</p>
+        <div className="empty-state mt-6">
+          <p>Aún no hay enlaces. Crea el primero con un nombre que te ayude a reconocerlo.</p>
+        </div>
       ) : (
         <ul className="mini-list mt-6">
           {items.map((l) => {

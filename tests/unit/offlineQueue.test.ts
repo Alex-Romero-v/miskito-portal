@@ -53,10 +53,12 @@ describe("offlineQueue", () => {
     const storedBlob = await getQueuedBlob(uuid);
     expect(storedBlob).toBeDefined();
 
-    await markRecordingAttemptFailed(uuid, "network_error", 1000);
+    // v5: retroceso con fluctuación; con random()=1 se usa el retardo base completo
+    await markRecordingAttemptFailed(uuid, "network_error", 1000, () => 1);
     q = await getQueue();
     expect(q[0]?.attempts).toBe(1);
     expect(q[0]?.next_retry_at).toBe(1000 + computeNextRetryDelay(1));
+    expect(q[0]?.needs_attention).toBe(false);
 
     await removeRecordingAfterConfirm(uuid);
     q = await getQueue();

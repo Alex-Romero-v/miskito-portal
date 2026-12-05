@@ -1,0 +1,7 @@
+{
+  "_comentario": "Presupuestos para teléfonos de gama baja. JS crítico = KB gzip pedidos antes del evento load (incluye ~102 KB fijos de React + Next); JS diferido = precarga posterior para trabajar sin señal. CSS en KB gzip. LCP/TBT medidos con Lighthouse móvil (Slow 4G, CPU x4).",
+  "grabar": { "jsGzipKB": 125, "jsDeferredGzipKB": 15, "cssGzipKB": 12, "lcpMs": 2500, "tbtMs": 200 },
+  "admin": { "jsGzipKB": 150, "jsDeferredGzipKB": 30, "cssGzipKB": 12, "lcpMs": 3000, "tbtMs": 300 },
+  "cls": 0.05,
+  "maxPromptRowsInDom": 60
+}

@@ -301,13 +301,15 @@ export default function PromptsClient() {
   const activeCount = items.filter((i) => i.is_active).length;
 
   return (
-    <section className="section-block">
-      <div className="row-between">
-        <h1 className="admin-title">Frases</h1>
-        <span className="small-copy">
-          {activeCount} activas de {items.length}
-        </span>
-      </div>
+    <section className="screen">
+      <header className="page-head">
+        <div>
+          <h1 className="admin-title">Frases</h1>
+          <p>
+            {activeCount} activas de {items.length}. Toca «Editar» para corregir una frase.
+          </p>
+        </div>
+      </header>
 
       <details
         className="fold mt-3"
@@ -413,7 +415,9 @@ export default function PromptsClient() {
 
       {filtered.length === 0 ? (
         <p className="small-copy mt-4">
-          {items.length === 0 ? "Aún no hay frases. Impórtalas arriba." : "Sin resultados."}
+          {items.length === 0
+            ? "Aún no hay frases. Impórtalas con «Importar CSV o JSON» arriba."
+            : "No hay frases con esa búsqueda."}
         </p>
       ) : (
         <ul className="mini-list mt-4">
