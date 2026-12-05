@@ -111,6 +111,156 @@ test.describe("Portal Voz Miskito", () => {
     await expect.poll(() => confirmCalled, { timeout: 10_000 }).toBe(true);
   });
 
+  test("v5: categorías visibles en lista y grabar, cambio desde grabar, Saltar y Grabar la siguiente respetando tema (360×740)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.goto("/grabar/tkn_DEMO_VALIDO");
+
+    // 1. Consentimiento (sin barra de categorías antes de aceptar)
+    await expect(page.getByRole("navigation", { name: "Temas de frases" })).toHaveCount(0);
+    await page.getByLabel("Entiendo y acepto").check();
+    await page.getByRole("button", { name: "Empezar" }).click();
+    await expect(page.getByRole("heading", { name: "Elige una frase" })).toBeVisible();
+
+    // 2. Barra de categorías visible en pick, sin scroll horizontal de página y targets >= 44px
+    const catNav = page.getByRole("navigation", { name: "Temas de frases" });
+    await expect(catNav).toBeVisible();
+    await expect(catNav.getByRole("tab", { name: /Todos los temas/i })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+
+    const layoutCheck = await page.evaluate(() => {
+      const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+      const targets = Array.from(
+        document.querySelectorAll(".cat-chip, .cat-all-btn")
+      ).map((el) => {
+        const r = el.getBoundingClientRect();
+        return { h: Math.round(r.height), w: Math.round(r.width) };
+      });
+      return { overflow, targets };
+    });
+    expect(layoutCheck.overflow).toBe(false);
+    expect(layoutCheck.targets.length).toBeGreaterThan(1);
+    for (const t of layoutCheck.targets) {
+      expect(t.h).toBeGreaterThanOrEqual(44);
+      expect(t.w).toBeGreaterThanOrEqual(44);
+    }
+
+    // 3. Abrir panel «Ver todos los temas», cerrar con Escape y reabrir para elegir «Unidad 02 familia»
+    await page.getByRole("button", { name: "Ver todos los temas" }).click();
+    const sheet = page.getByRole("dialog", { name: "Todos los temas" });
+    await expect(sheet).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Ver todos los temas" }).click();
+    await expect(sheet).toBeVisible();
+    await sheet.getByRole("button", { name: /Unidad 02 familia/i }).click();
+    await expect(sheet).toHaveCount(0);
+
+    // En la lista solo aparecen frases de Unidad 02 familia
+    await expect(page.getByText("Yang mama nina Rosa.")).toBeVisible();
+    await expect(page.getByText("Naksa, ¿nahki sa?")).toHaveCount(0);
+
+    // 4. «Grabar la siguiente» abre la primera pendiente de Unidad 02 familia
+    await page.getByRole("button", { name: "Grabar la siguiente" }).click();
+    await expect(page.getByRole("button", { name: "Grabar en miskito" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Yang mama nina Rosa." })).toBeVisible();
+    await expect(catNav).toBeVisible();
+
+    // 5. Botón grande «Saltar frase» avanza dentro del mismo tema sin borrar progreso
+    const skipBtn = page.getByRole("button", { name: "Saltar frase" });
+    await expect(skipBtn).toBeVisible();
+    const skipBox = await skipBtn.boundingBox();
+    expect(skipBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+    await skipBtn.click();
+    await expect(page.getByText("Frase saltada.", { exact: false })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Yang papa awala ra warkka daukisa." })
+    ).toBeVisible();
+
+    // 6. Cambiar de categoría directamente desde la pantalla de grabar (sin volver a la lista)
+    await catNav.getByRole("tab", { name: /Unidad 03 numeros/i }).click();
+    await expect(page.getByRole("heading", { name: "Kumi, wal, yumhpa." })).toBeVisible();
+
+    // 7. Mientras se graba, la navegación de categorías queda deshabilitada para no perder la toma
+    await page.getByRole("button", { name: "Grabar en miskito" }).click();
+    await expect(catNav.getByRole("tab", { name: /Todos los temas/i })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Ver todos los temas" })).toBeDisabled();
+    await page.waitForTimeout(900);
+    await page.getByRole("button", { name: "Detener" }).click();
+
+    // 8. En la pantalla de revisión (review), la barra de categorías sigue visible
+    await expect(page.getByRole("button", { name: "Enviar" })).toBeVisible();
+    await expect(catNav).toBeVisible();
+
+    // Interceptar subida para completar Unidad 03 numeros (2 frases) y verificar que NO salta a otro tema
+    await page.route("**/api/contribute/upload-url", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          already_confirmed: false,
+          upload_url: "/mock-r2-put",
+          key: "raw_mi/2026/12/22222222-2222-4222-8222-222222222222.webm",
+          provider: "r2",
+        }),
+      });
+    });
+    await page.route("**/mock-r2-put", async (route) => {
+      await route.fulfill({ status: 200, body: "" });
+    });
+    await page.route("**/api/contribute/confirm", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          id: "rec-e2e-u03",
+          duplicate: false,
+          status: "verified",
+          sha256_verified: true,
+        }),
+      });
+    });
+
+    // Enviar frase 1 de Unidad 03 -> avanza automáticamente a frase 2 de Unidad 03
+    await page.getByRole("button", { name: "Enviar" }).click();
+    await expect(page.getByText("Guardada ✓", { exact: false })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Walhwal, matsip." })).toBeVisible();
+    // El progreso del chip se actualiza a 1/2
+    await expect(
+      catNav.getByRole("tab", { name: /Unidad 03 numeros, 1 de 2 grabadas/i })
+    ).toBeVisible();
+
+    // Grabar y enviar frase 2 (última de Unidad 03) -> NO salta a otro tema, vuelve a pick con aviso claro
+    await page.getByRole("button", { name: "Grabar en miskito" }).click();
+    await page.waitForTimeout(900);
+    await page.getByRole("button", { name: "Detener" }).click();
+    await page.getByRole("button", { name: "Enviar" }).click();
+
+    await expect(page.getByRole("heading", { name: "Elige una frase" })).toBeVisible();
+    await expect(page.getByText("¡Terminaste «Unidad 03 numeros»!", { exact: false })).toBeVisible();
+    await expect(
+      page.getByText("¡Ya grabaste todas estas! Elige otro tema o haz un aporte libre.")
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Grabar la siguiente" })).toBeDisabled();
+
+    // 9. Verificar que la frase saltada de Unidad 02 sigue disponible en la lista
+    await catNav.getByRole("tab", { name: /Unidad 02 familia/i }).click();
+    await expect(page.getByText("Yang mama nina Rosa.")).toBeVisible();
+
+    // 10. En aporte libre (free_form) también se ve la barra de categorías
+    await page.getByRole("button", { name: "+ Aporte libre" }).click();
+    await expect(catNav).toBeVisible();
+    const freeOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 1
+    );
+    expect(freeOverflow).toBe(false);
+  });
+
   test("flujo de exportación en panel admin (filtros, CSV, JSON y ZIP en navegador)", async ({
     page,
   }) => {

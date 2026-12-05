@@ -38,6 +38,7 @@ export const STRINGS = {
     retryBtn: "Volver a grabar",
     skipHint: "Sigue con otra frase",
     skipBtn: "Saltar",
+    skipPhraseBtn: "Saltar frase",
     savedOnPhone: "Guardado en tu teléfono ✓",
     offlineNotice: "Sin señal. Se enviará cuando vuelvas a tener internet.",
     sendingPill: (done: number, total: number) => `Enviando ${done} de ${total}…`,
@@ -78,6 +79,27 @@ export const STRINGS = {
     freeSentFlash: "Aporte guardado ✓ ¡Gracias!",
     skippedFlash: "Frase saltada. Puedes volver a ella desde la lista.",
     freeHelp: "Graba una palabra o frase que no esté en la lista.",
+  },
+  categories: {
+    barLabel: "Temas de frases",
+    openSheetBtn: "Temas",
+    openSheetAria: "Ver todos los temas",
+    sheetTitle: "Todos los temas",
+    closeSheetBtn: "Cerrar",
+    progressShort: (done: number, total: number) => `${done}/${total}`,
+    itemAria: (label: string, done: number, total: number, selected: boolean) =>
+      `${label}, ${done} de ${total} grabadas${selected ? ", seleccionada" : ""}`,
+    completedBadge: "Completo",
+    switchedFlash: (label: string) => `Tema: ${label}.`,
+    switchedAllFlash: "Mostrando todos los temas.",
+    unitCompletedFlash: (label: string) =>
+      `¡Terminaste «${label}»! Elige otro tema para seguir.`,
+    unitNoMoreToSkipFlash: (label: string) =>
+      `No quedan otras frases pendientes en «${label}». Elige otro tema o retoma la frase saltada.`,
+    allNoMoreToSkipFlash:
+      "No quedan otras frases pendientes por ahora. Puedes retomar la frase saltada en la lista.",
+    chooseAnotherBtn: "Ver todos los temas",
+    recordingLockHint: "Detén la grabación para cambiar de tema.",
   },
   queueSheet: {
     title: "Estado de envíos",

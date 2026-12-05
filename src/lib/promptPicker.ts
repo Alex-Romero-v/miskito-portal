@@ -29,19 +29,40 @@ export interface UnitSummary {
   done: number;
 }
 
+/** Etiquetas legibles con tildes para las categorías conocidas (sin alterar unit_id en BD). */
+export const UNIT_LABELS: Readonly<Record<string, string>> = {
+  adjetivos_y_oraciones: "Adjetivos y oraciones",
+  animales: "Animales",
+  dialogo_salud: "Diálogo de salud",
+  frases_basicas: "Frases básicas",
+  frases_comunes: "Frases comunes",
+  lenguaje_teocratico: "Lenguaje teocrático",
+  ministerio_teocratico: "Ministerio teocrático",
+  partes_del_cuerpo_y_frases: "Partes del cuerpo y frases",
+  posesivos: "Posesivos",
+  posesivos_partes_cuerpo: "Posesivos y partes del cuerpo",
+  pronombres_atonos_e_irregulares: "Pronombres átonos e irregulares",
+  pronombres_y_conjugaciones: "Pronombres y conjugaciones",
+  saludos_y_basicos: "Saludos y básicos",
+  sustantivos: "Sustantivos",
+  verbos_infinitivos: "Verbos infinitivos",
+};
+
 /** Minúsculas, sin tildes ni diéresis, espacios colapsados. */
 export function normalizeText(value: string): string {
   return value
     .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[¿?¡!.,;:"'()«»]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-/** «unidad_01_saludos» → «Unidad 01 saludos». */
+/** «dialogo_salud» → «Diálogo de salud»; desconocidos: «unidad_01_saludos» → «Unidad 01 saludos». */
 export function unitLabel(unitId: string): string {
+  const mapped = UNIT_LABELS[unitId];
+  if (mapped) return mapped;
   const clean = unitId.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
   if (!clean) return "Sin tema";
   return clean.charAt(0).toUpperCase() + clean.slice(1);
@@ -127,6 +148,23 @@ export function pickNextPending<T extends PickablePrompt>(
   return candidates.find((p) => !skippedIds.has(p.id)) ?? candidates[0] ?? null;
 }
 
+/**
+ * Siguiente frase pendiente respetando estrictamente el tema seleccionado (`unitId`).
+ * - Si `unitId` está definido (no vacío), solo busca dentro de ese tema y devuelve
+ *   `null` cuando el tema se completa (sin saltar en silencio a otro tema).
+ * - Si `unitId` está vacío («Todos los temas»), busca en toda la lista ordenada.
+ */
+export function pickNextPendingForUnit<T extends PickablePrompt>(
+  ordered: readonly T[],
+  unitId: string,
+  doneIds: ReadonlySet<string>,
+  skippedIds: ReadonlySet<string>,
+  currentId: string | null
+): T | null {
+  const scope = unitId ? ordered.filter((p) => p.unit_id === unitId) : ordered;
+  return pickNextPending(scope, doneIds, skippedIds, currentId);
+}
+
 /** Une varias fuentes de ids (servidor, cola local, historial) en un Set. */
 export function mergeIds(
   ...sources: Array<Iterable<string | null | undefined> | null | undefined>
@@ -145,7 +183,9 @@ export function parseStoredIds(raw: string | null | undefined): string[] {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 128).slice(0, 5000);
+    return parsed
+      .filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 128)
+      .slice(0, 5000);
   } catch {
     return [];
   }

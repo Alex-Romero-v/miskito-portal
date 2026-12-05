@@ -1,3 +1,63 @@
+# CAMBIOS — Portal Voz Miskito v5 (categorías visibles)
+
+Fecha: 2026-12-05 · Base: v4 (sin cambios en BD, API, admin ni lógica de grabación/subida/cola).
+
+## 1. Resumen de mejoras
+
+### Navegación persistente de categorías en todo el flujo del colaborador
+- **Barra pegajosa (`CategoryNav.tsx`)**: montada justo debajo de «Voz Miskito» en los cinco pasos posteriores al consentimiento (`pick`, `record`, `review`, `thanks` y `free_form`), y ausente en bienvenida, enlace inválido y panel admin.
+  - Riel horizontal táctil (`overflow-x: auto`, sin scroll horizontal de página) con degradado lateral sutil para indicar desplazamiento.
+  - Chip **«Todos los temas»** + un chip por cada categoría con **icono SVG inline**, **color estable por tema** (paletas verificadas WCAG AA ≥ 5,5:1), **nombre legible con tildes** (sin alterar `unit_id` en base de datos) y **progreso `hecho/total`** actualizado en vivo al grabar.
+  - El chip activo destaca con color sólido de alto contraste y se desplaza automáticamente a la vista (`scrollIntoView`, respetando `prefers-reduced-motion`).
+  - Botón fijo **«Temas»** (`aria-label="Ver todos los temas"`) que abre una **hoja inferior / panel con cuadrícula de tarjetas grandes** con las 15 categorías (nombre completo sin recortes, icono, barra de avance y conteo `hecho/total`), cerrable mediante botón «Cerrar», toque en el fondo o tecla `Escape`.
+- **Cambio directo desde grabar, revisar, gracias y aporte libre**: al pulsar cualquier categoría (en el riel o en la cuadrícula) sin estar grabando, se aplica el filtro, se sale de la pantalla actual sin perder nada ya enviado y se abre de inmediato la siguiente frase pendiente de ese tema (o la lista filtrada si ya se completó).
+- **Protección durante la grabación**: mientras `isRecording` es verdadero, los chips y el botón «Temas» quedan deshabilitados (y la hoja se cierra si estuviera abierta) para impedir perder una toma en curso.
+- **Sustitución del `<select>` nativo**: se eliminó el desplegable nativo `#pick-unit` de la pantalla de lista (`pick`), manteniendo intactos el buscador, las pestañas Pendientes / Grabadas / Todas, «+ Aporte libre», la paginación de 40 en 40 y la cola sin conexión.
+
+### Corrección de `findNext` (sin saltos silenciosos a otro tema)
+- Se añadió `pickNextPendingForUnit` en `src/lib/promptPicker.ts` y se conectó en `RecorderWorkspace.tsx`.
+- Cuando hay un tema seleccionado (`unitFilter !== ""`), **«Grabar la siguiente»**, el avance automático tras enviar («Guardada ✓ Aquí va la siguiente.») y **«Saltar frase»** se mantienen estrictamente dentro de ese tema.
+- Al completar todas las frases de un tema, ya no salta en silencio a otra categoría: vuelve a la lista con aviso claro (`¡Terminaste «…»! Elige otro tema para seguir.`), muestra `allDoneHere` y ofrece un botón directo **«Ver todos los temas»**. Con «Todos los temas» activo, el recorrido sigue abarcando todas las pendientes.
+
+### Botón «Saltar frase» grande y evidente
+- Se retiró el enlace pequeño `Saltar ›` de la barra superior de `record` (donde podía confundirse con `‹ Frases`).
+- Ahora aparece como un botón táctil amplio (`min-height: 48px`, ancho completo, `.btn-skip`) con icono SVG de salto debajo del grabador. Sigue sin borrar grabaciones: solo guarda la marca en `localStorage` (`vm_skipped_v1_*`), muestra `skippedFlash`, avanza a la siguiente pendiente del tema actual y deja la frase saltada disponible en la lista. Si no queda ninguna otra pendiente en ese tema, regresa a la lista avisando al usuario.
+
+### Etiquetas legibles sin tocar la base de datos
+- `UNIT_LABELS` en `src/lib/promptPicker.ts` mejora la presentación visual con tildes y preposiciones («Diálogo de salud», «Frases básicas», «Lenguaje teocrático», «Ministerio teocrático», «Posesivos y partes del cuerpo», «Pronombres átonos e irregulares», «Saludos y básicos», etc.) conservando intactos los 15 `unit_id` en PostgreSQL y un respaldo automático para cualquier `unit_id` futuro o de prueba.
+
+## 2. Accesibilidad y móviles (320px / 360×740)
+- **Objetivos táctiles ≥ 44×44 px** en todos los chips, el botón «Temas», el botón «Cerrar», las tarjetas de la cuadrícula (`min-height: 92px`) y «Saltar frase» (`min-height: 48px`).
+- **Tipografía ≥ 14 px** en etiquetas de categoría (truncadas con ellipsis en el riel para dejar ver el siguiente chip; completas y sin recortes en la cuadrícula).
+- **Contraste WCAG AA comprobado** en todas las paletas (texto sobre fondo claro entre `7,78:1` y `15,23:1`; texto blanco sobre chip/tarjeta activa entre `5,57:1` y `8,53:1`).
+- **Semántica y teclado**: `role="tablist"` y `role="tab"` con `aria-selected`, `aria-label` descriptivo (`"<Tema>, X de Y grabadas[, seleccionada]"`), navegación con flechas (`ArrowLeft`, `ArrowRight`, `Home`, `End`), `role="dialog"` + `aria-modal="true"` con cierre por `Escape` y foco inicial en «Cerrar».
+- **Sin librerías nuevas**: iconos SVG inline ligeros; respeto a `prefers-reduced-motion` y `[data-lite]`. Service worker (`public/sw.js`) intacto.
+
+## 3. Archivos añadidos y modificados
+- **Nuevo**: `src/app/grabar/[token]/CategoryNav.tsx` — barra sticky de chips, iconos SVG, paletas AA, hoja de cuadrícula de temas y `CategoryBadge`.
+- **Modificado**: `src/app/grabar/[token]/RecorderWorkspace.tsx` — integración de `CategoryNav` en los 5 pasos, `findNext` estricto por tema, `handleSelectUnit`, bloqueo al grabar, botón «Saltar frase» prominente y retirada del `<select>` nativo.
+- **Modificado**: `src/lib/promptPicker.ts` — mapa `UNIT_LABELS` y función pura `pickNextPendingForUnit`.
+- **Modificado**: `src/lib/strings.es.ts` — textos `STRINGS.categories` y `STRINGS.recorder.skipPhraseBtn`.
+- **Modificado**: `src/app/globals.css` — estilos v5 para `.cat-bar`, `.cat-rail`, `.cat-chip`, `.cat-all-btn`, `.cat-sheet-*`, `.cat-grid`, `.cat-card`, `.prompt-unit-badge`, `.btn-skip` y `.page-shell-with-cats`.
+- **Modificado**: `tests/unit/promptPicker.test.ts` — pruebas de etiquetas con tildes y de `pickNextPendingForUnit` (sin salto silencioso entre temas).
+- **Modificado**: `tests/e2e/portal.spec.ts` — nueva prueba E2E completa a `360×740` (categorías en lista y grabar, sin overflow, targets ≥ 44 px, hoja de temas + `Escape`, cambio de tema desde grabar, bloqueo durante grabación, «Saltar frase», avance automático y fin de tema sin saltar a otro).
+- **Modificado**: `CAMBIOS.md` — esta sección v5.
+
+## 4. Cómo probar y verificación
+> Nota de entorno: el zip de origen (`portal_fuente.zip`) no incluía `node_modules` y el entorno de ejecución trabaja sin salida a internet para `npm install`, por lo que `tsc`, `eslint`, `vitest`, `next build` y `playwright` no pudieron ejecutarse dentro de este contenedor. Sí se verificaron en Node.js las 19 aserciones lógicas de `promptPicker.ts` (incluyendo `pickNextPendingForUnit` y `UNIT_LABELS`), el contraste matemático WCAG AA de las 9 paletas y la integridad estática de imports, tipos estrictos (`strict: true`, `noUncheckedIndexedAccess: true`), JSX y CSS.
+
+Comandos para validar en tu equipo antes de desplegar:
+```bash
+npm install
+npm run typecheck
+npm run lint
+npm test
+npm run build
+npx playwright test
+```
+
+---
+
 # CAMBIOS — Portal Voz Miskito v4
 
 Fecha: 2026-12-05 · Base: v3 (sin cambios visuales ni de navegación).

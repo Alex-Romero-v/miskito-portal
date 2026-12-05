@@ -7,12 +7,13 @@ import {
   filterPrompts,
   mergeIds,
   parseStoredIds,
-  pickNextPending,
+  pickNextPendingForUnit,
   sortPrompts,
   summarizeUnits,
   unitLabel,
   type PromptStatusFilter,
 } from "@/lib/promptPicker";
+import CategoryNav, { CategoryBadge } from "./CategoryNav";
 import type { QueuedRecordingMeta, SentRecordSummary } from "@/lib/offlineQueue";
 import type { DeviceInfo } from "@/lib/schema";
 import { generateClientUuid } from "@/lib/uuid";
@@ -207,6 +208,7 @@ export default function RecorderWorkspace({
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncTotal, setSyncTotal] = useState(0);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [catSheetOpen, setCatSheetOpen] = useState(false);
   const [storageWarning, setStorageWarning] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
 
@@ -261,19 +263,33 @@ export default function RecorderWorkspace({
   const currentPrompt =
     (currentId ? sortedPrompts.find((p) => p.id === currentId) : null) ?? null;
 
-  /** Siguiente pendiente: primero dentro del tema elegido, luego en todas. */
+  const activeUnitSummary = useMemo(
+    () => (unitFilter ? (units.find((u) => u.id === unitFilter) ?? null) : null),
+    [unitFilter, units]
+  );
+  const activeTotal = activeUnitSummary
+    ? activeUnitSummary.total
+    : sortedPrompts.length;
+  const activeDone = activeUnitSummary ? activeUnitSummary.done : doneTotal;
+
+  /** Siguiente pendiente respetando el tema seleccionado (sin saltar en silencio a otro tema). */
   const findNext = useCallback(
-    (fromId: string | null, extraDone?: string, extraSkipped?: string) => {
+    (
+      fromId: string | null,
+      extraDone?: string,
+      extraSkipped?: string,
+      targetUnit: string = unitFilter
+    ) => {
       const done = extraDone ? new Set([...doneIds, extraDone]) : doneIds;
       const skipped = extraSkipped
         ? new Set([...skippedSet, extraSkipped])
         : skippedSet;
-      const inUnit = unitFilter
-        ? sortedPrompts.filter((p) => p.unit_id === unitFilter)
-        : sortedPrompts;
-      return (
-        pickNextPending(inUnit, done, skipped, fromId) ??
-        (unitFilter ? pickNextPending(sortedPrompts, done, skipped, fromId) : null)
+      return pickNextPendingForUnit(
+        sortedPrompts,
+        targetUnit,
+        done,
+        skipped,
+        fromId
       );
     },
     [doneIds, skippedSet, sortedPrompts, unitFilter]
@@ -725,6 +741,11 @@ export default function RecorderWorkspace({
   };
 
   const resetTake = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+    }
+    setIsPlaying(false);
+    setPlayProgress(0);
     setWarningMsg(null);
     setMicDenied(false);
     setRecordedBlob(null);
@@ -743,9 +764,12 @@ export default function RecorderWorkspace({
   };
 
   const openNextPending = () => {
-    const next = findNext(currentId);
+    const next = findNext(null);
     if (next) {
       openPrompt(next.id);
+    } else if (unitFilter) {
+      setStatusFilter("pending");
+      setFlashMsg(STRINGS.categories.unitCompletedFlash(unitLabel(unitFilter)));
     } else {
       setStep("thanks");
     }
@@ -757,6 +781,50 @@ export default function RecorderWorkspace({
     setFlashMsg(null);
     setMode("guided");
     setStep("pick");
+  };
+
+  const handleSelectUnit = (nextUnit: string) => {
+    if (isRecording) return;
+    setUnitFilter(nextUnit);
+    setVisibleCount(PAGE_SIZE);
+
+    if (step === "pick") {
+      setFlashMsg(null);
+      return;
+    }
+
+    if (
+      step === "record" &&
+      mode === "guided" &&
+      currentPrompt &&
+      nextUnit === unitFilter &&
+      (nextUnit === "" || currentPrompt.unit_id === nextUnit)
+    ) {
+      return;
+    }
+
+    resetTake();
+    setMode("guided");
+    const next = findNext(null, undefined, undefined, nextUnit);
+    if (next) {
+      setCurrentId(next.id);
+      setStep("record");
+      setFlashMsg(
+        nextUnit
+          ? STRINGS.categories.switchedFlash(unitLabel(nextUnit))
+          : STRINGS.categories.switchedAllFlash
+      );
+      window.scrollTo(0, 0);
+    } else {
+      setStatusFilter("pending");
+      setStep("pick");
+      setFlashMsg(
+        nextUnit
+          ? STRINGS.categories.unitCompletedFlash(unitLabel(nextUnit))
+          : STRINGS.picker.allDoneHere
+      );
+      window.scrollTo(0, 0);
+    }
   };
 
   const handleSkip = () => {
@@ -771,6 +839,12 @@ export default function RecorderWorkspace({
       setFlashMsg(STRINGS.picker.skippedFlash);
     } else {
       backToList();
+      setStatusFilter("pending");
+      setFlashMsg(
+        unitFilter
+          ? STRINGS.categories.unitNoMoreToSkipFlash(unitLabel(unitFilter))
+          : STRINGS.categories.allNoMoreToSkipFlash
+      );
     }
   };
 
@@ -858,6 +932,12 @@ export default function RecorderWorkspace({
         setStep("record");
         setFlashMsg(STRINGS.picker.sentFlash);
         window.scrollTo(0, 0);
+      } else if (unitFilter) {
+        resetTake();
+        setStatusFilter("pending");
+        setStep("pick");
+        setFlashMsg(STRINGS.categories.unitCompletedFlash(unitLabel(unitFilter)));
+        window.scrollTo(0, 0);
       } else {
         setStep("thanks");
       }
@@ -873,7 +953,8 @@ export default function RecorderWorkspace({
   const pendingCount = queue.length;
   const failedCount = queue.filter((q) => q.attempts > 0).length;
   const progressRatio =
-    sortedPrompts.length > 0 ? Math.min(1, doneTotal / sortedPrompts.length) : 0;
+    activeTotal > 0 ? Math.min(1, activeDone / activeTotal) : 0;
+  const hasCategories = units.length > 0;
 
   return (
     <div className="collab-root">
@@ -892,7 +973,20 @@ export default function RecorderWorkspace({
         )}
       </header>
 
-      <main className="page-shell">
+      {hasCategories && (
+        <CategoryNav
+          units={units}
+          selectedUnit={unitFilter}
+          totalPrompts={sortedPrompts.length}
+          doneTotal={doneTotal}
+          disabled={isRecording}
+          sheetOpen={catSheetOpen}
+          onSheetOpenChange={setCatSheetOpen}
+          onSelectUnit={handleSelectUnit}
+        />
+      )}
+
+      <main className={`page-shell ${hasCategories ? "page-shell-with-cats" : ""}`}>
         <div className="sr-only" aria-live="polite">
           {statusLive}
         </div>
@@ -908,7 +1002,7 @@ export default function RecorderWorkspace({
             <div className="row-between">
               <h1 className="h3">{STRINGS.picker.title}</h1>
               <span className="small-copy">
-                {STRINGS.picker.progress(doneTotal, sortedPrompts.length)}
+                {STRINGS.picker.progress(activeDone, activeTotal)}
               </span>
             </div>
             <div className="progress-track mt-2" aria-hidden="true">
@@ -917,6 +1011,14 @@ export default function RecorderWorkspace({
                 style={{ transform: `scaleX(${progressRatio})` }}
               />
             </div>
+            {activeUnitSummary && (
+              <div className="mt-2">
+                <CategoryBadge
+                  unitId={activeUnitSummary.id}
+                  label={activeUnitSummary.label}
+                />
+              </div>
+            )}
 
             {flashMsg && (
               <p className="text-ok mt-3" role="status">
@@ -928,7 +1030,7 @@ export default function RecorderWorkspace({
               <button
                 type="button"
                 className="btn-primary btn-full"
-                disabled={doneTotal >= sortedPrompts.length}
+                disabled={activeDone >= activeTotal}
                 onClick={openNextPending}
               >
                 {STRINGS.picker.nextBtn}
@@ -963,29 +1065,7 @@ export default function RecorderWorkspace({
                       setVisibleCount(PAGE_SIZE);
                     }}
                   />
-                  {units.length > 1 && (
-                    <>
-                      <label className="sr-only" htmlFor="pick-unit">
-                        {STRINGS.picker.unitLabel}
-                      </label>
-                      <select
-                        id="pick-unit"
-                        className="input-ctrl"
-                        value={unitFilter}
-                        onChange={(e) => {
-                          setUnitFilter(e.target.value);
-                          setVisibleCount(PAGE_SIZE);
-                        }}
-                      >
-                        <option value="">{STRINGS.picker.allUnits}</option>
-                        {units.map((u) => (
-                          <option key={u.id} value={u.id}>
-                            {u.label} ({u.done}/{u.total})
-                          </option>
-                        ))}
-                      </select>
-                    </>
-                  )}
+
                   <div
                     className="segmented"
                     role="tablist"
@@ -1019,13 +1099,24 @@ export default function RecorderWorkspace({
                 </div>
 
                 {visiblePrompts.length === 0 ? (
-                  <p className="small-copy mt-4">
-                    {query.trim()
-                      ? STRINGS.picker.noResults
-                      : statusFilter === "pending"
-                        ? STRINGS.picker.allDoneHere
-                        : STRINGS.picker.noneDone}
-                  </p>
+                  <div className="empty-state mt-4">
+                    <p className="small-copy">
+                      {query.trim()
+                        ? STRINGS.picker.noResults
+                        : statusFilter === "pending"
+                          ? STRINGS.picker.allDoneHere
+                          : STRINGS.picker.noneDone}
+                    </p>
+                    {!query.trim() && statusFilter === "pending" && units.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn-secondary btn-full mt-3"
+                        onClick={() => setCatSheetOpen(true)}
+                      >
+                        {STRINGS.categories.chooseAnotherBtn}
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   <ul className="prompt-list mt-4">
                     {visiblePrompts.slice(0, visibleCount).map((p) => {
@@ -1149,16 +1240,6 @@ export default function RecorderWorkspace({
                   >
                     ‹ {STRINGS.picker.backBtn}
                   </button>
-                  {mode === "guided" && (
-                    <button
-                      type="button"
-                      className="link-btn"
-                      disabled={isRecording}
-                      onClick={handleSkip}
-                    >
-                      {STRINGS.recorder.skipBtn} ›
-                    </button>
-                  )}
                 </div>
 
                 {flashMsg && (
@@ -1169,12 +1250,15 @@ export default function RecorderWorkspace({
 
                 <div className="card mt-2">
                   {mode === "guided" && currentPrompt ? (
-                    <p className="prompt-unit">
-                      {unitLabel(currentPrompt.unit_id)}
-                      {doneIds.has(currentPrompt.id)
-                        ? ` · ${STRINGS.picker.alreadyDone}`
-                        : ""}
-                    </p>
+                    <CategoryBadge
+                      unitId={currentPrompt.unit_id}
+                      label={unitLabel(currentPrompt.unit_id)}
+                      suffix={
+                        doneIds.has(currentPrompt.id)
+                          ? ` · ${STRINGS.picker.alreadyDone}`
+                          : undefined
+                      }
+                    />
                   ) : (
                     <p className="prompt-unit">{STRINGS.recorder.freeModeTab}</p>
                   )}
@@ -1293,6 +1377,33 @@ export default function RecorderWorkspace({
                     <p className="small-copy mt-1">{STRINGS.recorder.hint}</p>
                   </div>
                 )}
+
+                {mode === "guided" && (
+                  <div className="skip-row mt-6">
+                    <button
+                      type="button"
+                      className="btn-skip btn-full"
+                      disabled={isRecording}
+                      onClick={handleSkip}
+                    >
+                      <span>{STRINGS.recorder.skipPhraseBtn}</span>
+                      <svg
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <polygon points="5 4 15 12 5 20 5 4" />
+                        <line x1="19" y1="5" x2="19" y2="19" />
+                      </svg>
+                    </button>
+                  </div>
+                )}
               </>
             )}
           </section>
@@ -1301,6 +1412,14 @@ export default function RecorderWorkspace({
         {step === "review" && (
           <section className="section-block">
             <div className="card">
+              {mode === "guided" && currentPrompt && (
+                <div className="mb-2">
+                  <CategoryBadge
+                    unitId={currentPrompt.unit_id}
+                    label={unitLabel(currentPrompt.unit_id)}
+                  />
+                </div>
+              )}
               <p className="prompt-es">
                 {mode === "guided" ? currentPrompt?.text_es : freeEs}
               </p>

@@ -6,6 +6,7 @@ import {
   normalizeText,
   parseStoredIds,
   pickNextPending,
+  pickNextPendingForUnit,
   promptMatchesQuery,
   sortPrompts,
   summarizeUnits,
@@ -39,9 +40,20 @@ describe("normalizeText / unitLabel", () => {
   it("quita tildes, signos y mayúsculas", () => {
     expect(normalizeText("  ¿Cómo  ESTÁS? ")).toBe("como estas");
   });
-  it("formatea el id de unidad", () => {
+  it("formatea el id de unidad desconocido", () => {
     expect(unitLabel("unidad_01_saludos")).toBe("Unidad 01 saludos");
     expect(unitLabel("")).toBe("Sin tema");
+  });
+  it("usa etiquetas legibles con tildes para las categorías conocidas", () => {
+    expect(unitLabel("dialogo_salud")).toBe("Diálogo de salud");
+    expect(unitLabel("frases_basicas")).toBe("Frases básicas");
+    expect(unitLabel("lenguaje_teocratico")).toBe("Lenguaje teocrático");
+    expect(unitLabel("ministerio_teocratico")).toBe("Ministerio teocrático");
+    expect(unitLabel("posesivos_partes_cuerpo")).toBe("Posesivos y partes del cuerpo");
+    expect(unitLabel("pronombres_atonos_e_irregulares")).toBe(
+      "Pronombres átonos e irregulares"
+    );
+    expect(unitLabel("saludos_y_basicos")).toBe("Saludos y básicos");
   });
 });
 
@@ -122,6 +134,62 @@ describe("pickNextPending", () => {
 
   it("sin actual empieza por la primera pendiente", () => {
     expect(pickNextPending(ordered, new Set(), new Set(), null)?.id).toBe("u01_001");
+  });
+});
+
+describe("pickNextPendingForUnit", () => {
+  const ordered = sortPrompts(LIST);
+
+  it("se queda dentro del tema elegido y devuelve null al terminarlo sin saltar a otro tema", () => {
+    const first = pickNextPendingForUnit(
+      ordered,
+      "unidad_01_saludos",
+      new Set(),
+      new Set(),
+      null
+    );
+    expect(first?.id).toBe("u01_001");
+
+    const second = pickNextPendingForUnit(
+      ordered,
+      "unidad_01_saludos",
+      new Set(["u01_001"]),
+      new Set(),
+      "u01_001"
+    );
+    expect(second?.id).toBe("u01_002");
+
+    // Al completar unidad_01_saludos, NO cae a unidad_02_familia aunque haya pendientes ahí
+    const none = pickNextPendingForUnit(
+      ordered,
+      "unidad_01_saludos",
+      new Set(["u01_001", "u01_002"]),
+      new Set(),
+      "u01_002"
+    );
+    expect(none).toBeNull();
+  });
+
+  it("al saltar la única pendiente del tema devuelve null en vez de saltar a otro tema", () => {
+    const none = pickNextPendingForUnit(
+      ordered,
+      "unidad_02_familia",
+      new Set(),
+      new Set(["u02_001"]),
+      "u02_001"
+    );
+    expect(none).toBeNull();
+  });
+
+  it("con tema vacío («Todos los temas») recorre todas las pendientes", () => {
+    const next = pickNextPendingForUnit(
+      ordered,
+      "",
+      new Set(["u01_001", "u01_002"]),
+      new Set(),
+      "u01_002"
+    );
+    expect(next?.id).toBe("u02_001");
   });
 });
 
