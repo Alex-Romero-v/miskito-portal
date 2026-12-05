@@ -8,6 +8,7 @@ test-results/
 .env
 .env.*
 !.env.example
+.credenciales_prueba.txt
 .vercel
 *.tsbuildinfo
 next-env.d.ts
