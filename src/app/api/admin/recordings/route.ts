@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, desc, eq, ilike, inArray, lt, or } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, inArray, isNull, lt, lte, or } from "drizzle-orm";
 import { getDb } from "@/lib/db";
-import { auditLog, contributors, prompts, recordings } from "@/lib/schema";
+import {
+  auditLog,
+  contributors,
+  inviteLinks,
+  prompts,
+  RECORDING_STATUSES,
+  recordings,
+} from "@/lib/schema";
 import { getAdminSession } from "@/lib/auth";
 import { batchPatchRecordingsSchema } from "@/lib/validate";
 
@@ -18,13 +25,26 @@ export async function GET(req: NextRequest) {
   const status = sp.get("status")?.trim();
   const unitId = sp.get("unit_id")?.trim();
   const contributorCode = sp.get("contributor")?.trim();
+  const inviteLinkId = sp.get("invite_link_id")?.trim();
+  const fromStr = sp.get("from")?.trim();
+  const toStr = sp.get("to")?.trim();
+  const includeDeleted = sp.get("include_deleted") === "1";
   const q = sp.get("q")?.trim();
   const cursor = sp.get("cursor")?.trim();
   const limitRaw = Number.parseInt(sp.get("limit") ?? "30", 10);
-  const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 100) : 30;
+  const limit = Number.isFinite(limitRaw)
+    ? Math.min(Math.max(limitRaw, 1), 100)
+    : 30;
 
   const conditions = [];
-  if (status && ["pending", "approved_raw", "anonymized", "rejected"].includes(status)) {
+  if (!includeDeleted) {
+    conditions.push(isNull(recordings.deletedAt));
+  }
+  if (
+    status &&
+    status !== "all" &&
+    (RECORDING_STATUSES as readonly string[]).includes(status)
+  ) {
     conditions.push(eq(recordings.status, status));
   }
   if (unitId) {
@@ -32,6 +52,17 @@ export async function GET(req: NextRequest) {
   }
   if (contributorCode) {
     conditions.push(eq(contributors.anonCode, contributorCode));
+  }
+  if (inviteLinkId && /^[0-9a-f-]{36}$/i.test(inviteLinkId)) {
+    conditions.push(eq(contributors.inviteLinkId, inviteLinkId));
+  }
+  if (fromStr) {
+    const d = new Date(fromStr);
+    if (!Number.isNaN(d.getTime())) conditions.push(gte(recordings.createdAt, d));
+  }
+  if (toStr) {
+    const d = new Date(toStr);
+    if (!Number.isNaN(d.getTime())) conditions.push(lte(recordings.createdAt, d));
   }
   if (q) {
     const pattern = `%${q}%`;
@@ -54,6 +85,7 @@ export async function GET(req: NextRequest) {
   const rows = await db
     .select({
       id: recordings.id,
+      client_uuid: recordings.clientUuid,
       prompt_id: recordings.promptId,
       unit_id: prompts.unitId,
       source_type: recordings.sourceType,
@@ -65,16 +97,23 @@ export async function GET(req: NextRequest) {
       raw_mi_mime: recordings.rawMiMime,
       raw_mi_bytes: recordings.rawMiBytes,
       raw_mi_ms: recordings.rawMiMs,
+      raw_mi_sha256: recordings.rawMiSha256,
+      sha256_verified: recordings.sha256Verified,
+      storage_provider: recordings.storageProvider,
+      device_info: recordings.deviceInfo,
       status: recordings.status,
       anon_engine: recordings.anonEngine,
       review_notes: recordings.reviewNotes,
       reviewed_at: recordings.reviewedAt,
+      deleted_at: recordings.deletedAt,
       raw_purged_at: recordings.rawPurgedAt,
       created_at: recordings.createdAt,
       anon_code: contributors.anonCode,
+      invite_link_label: inviteLinks.label,
     })
     .from(recordings)
     .innerJoin(contributors, eq(recordings.contributorId, contributors.id))
+    .leftJoin(inviteLinks, eq(contributors.inviteLinkId, inviteLinks.id))
     .leftJoin(prompts, eq(recordings.promptId, prompts.id))
     .where(conditions.length > 0 ? and(...conditions) : undefined)
     .orderBy(desc(recordings.createdAt))
@@ -83,7 +122,7 @@ export async function GET(req: NextRequest) {
   const hasMore = rows.length > limit;
   const items = hasMore ? rows.slice(0, limit) : rows;
   const nextCursor = hasMore
-    ? items[items.length - 1]?.created_at.toISOString() ?? null
+    ? (items[items.length - 1]?.created_at.toISOString() ?? null)
     : null;
 
   return NextResponse.json(
@@ -124,11 +163,13 @@ export async function PATCH(req: NextRequest) {
     .update(recordings)
     .set({
       status: parsed.data.status,
-      ...(parsed.data.anon_engine ? { anonEngine: parsed.data.anon_engine } : {}),
+      ...(parsed.data.anon_engine
+        ? { anonEngine: parsed.data.anon_engine }
+        : {}),
       reviewedBy: session.adminId,
       reviewedAt: new Date(),
     })
-    .where(inArray(recordings.id, parsed.data.ids))
+    .where(and(inArray(recordings.id, parsed.data.ids), isNull(recordings.deletedAt)))
     .returning({ id: recordings.id });
 
   await db.insert(auditLog).values({

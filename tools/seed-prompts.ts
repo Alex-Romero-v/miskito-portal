@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
+import { loadLocalEnv } from "./load-env";
 import { getDb } from "../src/lib/db";
 import { prompts } from "../src/lib/schema";
 import { promptRowSchema } from "../src/lib/validate";
+
+loadLocalEnv();
 
 function parseCsvLine(line: string): string[] {
   const out: string[] = [];
@@ -94,6 +97,9 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error("Error al cargar frases:", err instanceof Error ? err.message : err);
+  console.error(
+    "Error al cargar frases:",
+    err instanceof Error ? err.message : err
+  );
   process.exit(1);
 });

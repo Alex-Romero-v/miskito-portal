@@ -3,7 +3,7 @@ import { SignJWT, jwtVerify } from "jose";
 import { cookies } from "next/headers";
 import crypto from "node:crypto";
 import * as OTPAuth from "otpauth";
-import { getEnv } from "./env";
+import { getAuthEnv } from "./env";
 
 export const SESSION_COOKIE_NAME = "vm_admin_session";
 const SESSION_TTL_SECONDS = 8 * 60 * 60; // 8 horas
@@ -15,7 +15,7 @@ export interface AdminSession {
 }
 
 function getSecretKey(): Uint8Array {
-  return new TextEncoder().encode(getEnv().SESSION_SECRET);
+  return new TextEncoder().encode(getAuthEnv().SESSION_SECRET);
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -84,7 +84,7 @@ export function buildLogoutCookie() {
 }
 
 export function encryptTotpSecret(plainSecret: string): string {
-  const rawKey = getEnv().TOTP_ENCRYPTION_KEY;
+  const rawKey = getAuthEnv().TOTP_ENCRYPTION_KEY;
   if (!rawKey) throw new Error("TOTP_ENCRYPTION_KEY no configurada");
   const key = crypto.createHash("sha256").update(rawKey).digest();
   const iv = crypto.randomBytes(12);
@@ -98,7 +98,7 @@ export function encryptTotpSecret(plainSecret: string): string {
 }
 
 export function decryptTotpSecret(payload: string): string {
-  const rawKey = getEnv().TOTP_ENCRYPTION_KEY;
+  const rawKey = getAuthEnv().TOTP_ENCRYPTION_KEY;
   if (!rawKey) throw new Error("TOTP_ENCRYPTION_KEY no configurada");
   const parts = payload.split(".");
   if (parts.length !== 3) throw new Error("Formato de secreto TOTP inválido");

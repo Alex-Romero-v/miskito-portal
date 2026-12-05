@@ -1,7 +1,10 @@
 import { eq } from "drizzle-orm";
+import { loadLocalEnv } from "./load-env";
 import { getDb } from "../src/lib/db";
 import { admins } from "../src/lib/schema";
 import { hashPassword } from "../src/lib/auth";
+
+loadLocalEnv();
 
 async function main() {
   const email = process.env.ADMIN_BOOTSTRAP_EMAIL?.trim().toLowerCase();
@@ -9,7 +12,7 @@ async function main() {
 
   if (!email || !password || password.length < 12) {
     console.error(
-      "Define ADMIN_BOOTSTRAP_EMAIL y ADMIN_BOOTSTRAP_PASSWORD (mínimo 12 caracteres) en tu entorno local."
+      "Define ADMIN_BOOTSTRAP_EMAIL y ADMIN_BOOTSTRAP_PASSWORD (mínimo 12 caracteres) en tu .env.local o entorno."
     );
     process.exit(1);
   }
@@ -28,17 +31,20 @@ async function main() {
       .update(admins)
       .set({ passwordHash })
       .where(eq(admins.id, existing[0].id));
-    console.log("Administrador actualizado correctamente.");
+    console.log(`Administrador actualizado correctamente (${email}).`);
   } else {
     await db.insert(admins).values({
       email,
       passwordHash,
     });
-    console.log("Administrador creado correctamente.");
+    console.log(`Administrador creado correctamente (${email}).`);
   }
 }
 
 main().catch((err) => {
-  console.error("Error al sembrar administrador:", err instanceof Error ? err.message : err);
+  console.error(
+    "Error al sembrar administrador:",
+    err instanceof Error ? err.message : err
+  );
   process.exit(1);
 });

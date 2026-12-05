@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, count, eq } from "drizzle-orm";
+import { and, count, eq, isNull } from "drizzle-orm";
 import { getDb } from "@/lib/db";
 import { contributors, inviteLinks, recordings } from "@/lib/schema";
 import { constantTimeEqual } from "@/lib/auth";
 import { checkRateLimit, extractClientIp } from "@/lib/rateLimit";
-import { buildRawKey, presignPutObject } from "@/lib/storage";
+import {
+  buildRawKey,
+  getActiveStorageProvider,
+  presignPutObject,
+} from "@/lib/storage";
 import { normalizeAudioMime, uploadUrlSchema } from "@/lib/validate";
 
 export async function POST(req: NextRequest) {
@@ -93,12 +97,45 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  if (link.maxRecordings !== null) {
+  // Idempotencia: si client_uuid ya fue verificado/aprobado, evitar re-subida
+  const existing = await db
+    .select({
+      id: recordings.id,
+      status: recordings.status,
+      rawMiKey: recordings.rawMiKey,
+    })
+    .from(recordings)
+    .where(eq(recordings.clientUuid, parsed.data.client_uuid))
+    .limit(1);
+
+  const existingRow = existing[0];
+  if (
+    existingRow &&
+    ["verified", "approved", "anonymized", "rejected"].includes(
+      existingRow.status
+    )
+  ) {
+    return NextResponse.json(
+      {
+        already_confirmed: true,
+        id: existingRow.id,
+        status: existingRow.status,
+      },
+      { headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  if (!existingRow && link.maxRecordings !== null) {
     const recCountRows = await db
       .select({ value: count() })
       .from(recordings)
       .innerJoin(contributors, eq(recordings.contributorId, contributors.id))
-      .where(eq(contributors.inviteLinkId, link.id));
+      .where(
+        and(
+          eq(contributors.inviteLinkId, link.id),
+          isNull(recordings.deletedAt)
+        )
+      );
     const recCount = recCountRows[0]?.value ?? 0;
     if (Number(recCount) >= link.maxRecordings) {
       return NextResponse.json(
@@ -108,16 +145,56 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  const key = buildRawKey(parsed.data.client_uuid, normalizedMime);
+  const provider = getActiveStorageProvider();
+  const key =
+    existingRow?.rawMiKey ?? buildRawKey(parsed.data.client_uuid, normalizedMime);
+
+  // Registrar estado explícito 'uploading' de forma idempotente si hay metadatos de frase
+  if (!existingRow && parsed.data.text_es && parsed.data.text_mi) {
+    await db
+      .insert(recordings)
+      .values({
+        promptId:
+          parsed.data.source_type === "guided"
+            ? (parsed.data.prompt_id ?? null)
+            : null,
+        contributorId: parsed.data.contributor_id,
+        sourceType: parsed.data.source_type ?? "guided",
+        textEs: parsed.data.text_es,
+        textMi: parsed.data.text_mi,
+        rawMiKey: key,
+        rawMiMime: normalizedMime,
+        rawMiBytes: parsed.data.bytes,
+        rawMiMs: parsed.data.ms,
+        rawMiSha256: parsed.data.sha256 ?? null,
+        storageProvider: provider,
+        deviceInfo: parsed.data.device_info ?? null,
+        recordedAt: parsed.data.recorded_at
+          ? new Date(parsed.data.recorded_at)
+          : null,
+        status: "uploading",
+        clientUuid: parsed.data.client_uuid,
+      })
+      .onConflictDoNothing({ target: recordings.clientUuid });
+  }
+
   const { url, expiresAt } = await presignPutObject({
     key,
     contentType: normalizedMime,
     contentLength: parsed.data.bytes,
+    clientUuid: parsed.data.client_uuid,
     expiresInSeconds: 300,
   });
 
   return NextResponse.json(
-    { upload_url: url, key, expires_at: expiresAt, content_type: normalizedMime },
+    {
+      already_confirmed: false,
+      upload_url: url,
+      key,
+      expires_at: expiresAt,
+      content_type: normalizedMime,
+      provider,
+    },
     { headers: { "Cache-Control": "no-store" } }
   );
 }

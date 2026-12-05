@@ -1,8 +1,10 @@
 import { z } from "zod";
+import { RECORDING_STATUSES } from "./schema";
 
 export const MAX_AUDIO_BYTES = 768_000; // 750 KB
 export const MAX_AUDIO_MS = 15_500; // 15 s + tolerancia de 0.5 s
 export const MIN_AUDIO_MS = 300;
+export const SHA256_REGEX = /^[0-9a-f]{64}$/;
 
 export const ALLOWED_AUDIO_MIMES = [
   "audio/webm",
@@ -15,12 +17,25 @@ export const ALLOWED_AUDIO_MIMES = [
 export function normalizeAudioMime(rawMime: string): string | null {
   const base = rawMime.split(";")[0]?.trim().toLowerCase() ?? "";
   if (base === "audio/x-m4a") return "audio/mp4";
-  if (base === "audio/x-wav") return "audio/wav";
+  if (base === "audio/x-wav" || base === "audio/wave") return "audio/wav";
   if ((ALLOWED_AUDIO_MIMES as readonly string[]).includes(base)) {
     return base;
   }
   return null;
 }
+
+export const deviceInfoSchema = z
+  .object({
+    platform: z.string().max(60).optional(),
+    ua_short: z.string().max(120).optional(),
+    memory_gb: z.number().min(0).max(128).nullable().optional(),
+    connection: z.string().max(24).nullable().optional(),
+    recorder_mode: z
+      .enum(["mediarecorder", "wav_fallback", "file_upload"])
+      .optional(),
+    screen: z.string().max(24).optional(),
+  })
+  .strict();
 
 export const registerSchema = z.object({
   token: z.string().min(6).max(64),
@@ -37,6 +52,13 @@ export const uploadUrlSchema = z.object({
   mime: z.string().min(5).max(80),
   bytes: z.number().int().min(100).max(MAX_AUDIO_BYTES),
   ms: z.number().int().min(MIN_AUDIO_MS).max(MAX_AUDIO_MS),
+  sha256: z.string().toLowerCase().regex(SHA256_REGEX).optional(),
+  prompt_id: z.string().min(1).max(80).nullable().optional(),
+  source_type: z.enum(["guided", "community_submission"]).optional(),
+  text_es: z.string().trim().min(1).max(200).optional(),
+  text_mi: z.string().trim().min(1).max(200).optional(),
+  device_info: deviceInfoSchema.optional(),
+  recorded_at: z.string().datetime().optional(),
 });
 
 export const confirmRecordingSchema = z.object({
@@ -47,10 +69,16 @@ export const confirmRecordingSchema = z.object({
   source_type: z.enum(["guided", "community_submission"]),
   text_es: z.string().trim().min(1).max(200),
   text_mi: z.string().trim().min(1).max(200),
-  raw_mi_key: z.string().regex(/^raw_mi\/\d{4}\/\d{2}\/[0-9a-f-]{36}\.[a-z0-9]{2,4}$/i),
+  raw_mi_key: z
+    .string()
+    .regex(/^raw_mi\/\d{4}\/\d{2}\/[0-9a-f-]{36}\.[a-z0-9]{2,4}$/i),
+  raw_mi_url: z.string().url().max(600).optional().nullable(),
   mime: z.string().min(5).max(80),
   bytes: z.number().int().min(100).max(MAX_AUDIO_BYTES),
   ms: z.number().int().min(MIN_AUDIO_MS).max(MAX_AUDIO_MS),
+  sha256: z.string().toLowerCase().regex(SHA256_REGEX),
+  device_info: deviceInfoSchema.optional(),
+  recorded_at: z.string().datetime().optional(),
 });
 
 export const loginSchema = z.object({
@@ -60,23 +88,25 @@ export const loginSchema = z.object({
 });
 
 export const patchRecordingSchema = z.object({
-  status: z.enum(["pending", "approved_raw", "anonymized", "rejected"]).optional(),
+  status: z.enum(RECORDING_STATUSES).optional(),
   text_mi: z.string().trim().min(1).max(300).optional(),
   text_es: z.string().trim().min(1).max(300).optional(),
   literal_gloss: z.string().trim().max(400).nullable().optional(),
   grammar_note: z.string().trim().max(600).nullable().optional(),
   review_notes: z.string().trim().max(600).nullable().optional(),
   anon_engine: z.enum(["seed_vc_v1_xlsr", "rvc_v2_local"]).nullable().optional(),
+  restore: z.boolean().optional(),
 });
 
 export const batchPatchRecordingsSchema = z.object({
   ids: z.array(z.string().uuid()).min(1).max(500),
-  status: z.enum(["anonymized", "approved_raw", "rejected"]),
+  status: z.enum(["verified", "approved", "anonymized", "rejected"]),
   anon_engine: z.enum(["seed_vc_v1_xlsr", "rvc_v2_local"]).optional(),
 });
 
 export const purgeRawSchema = z.object({
   ids: z.array(z.string().uuid()).max(500).optional(),
+  include_deleted: z.boolean().optional().default(true),
   confirm: z.literal("ELIMINAR"),
 });
 

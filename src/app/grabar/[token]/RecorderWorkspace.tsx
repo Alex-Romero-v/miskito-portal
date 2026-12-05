@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { STRINGS } from "@/lib/strings.es";
-import type { QueuedRecording, SentRecordSummary } from "@/lib/offlineQueue";
+import type { QueuedRecordingMeta, SentRecordSummary } from "@/lib/offlineQueue";
+import type { DeviceInfo } from "@/lib/schema";
+import { generateClientUuid } from "@/lib/uuid";
+import type { WavRecorderHandle } from "@/lib/wavRecorder";
 
 export interface PromptItem {
   id: string;
@@ -32,11 +35,57 @@ const PROMPTS_CACHE_KEY_PREFIX = "vm_prompts_v1_";
 
 function pickRecorderMime(): string | null {
   if (typeof MediaRecorder === "undefined") return null;
-  const candidates = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm"];
+  if (typeof MediaRecorder.isTypeSupported !== "function") return "";
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+    "audio/ogg",
+    "audio/mp4",
+    "audio/mpeg",
+  ];
   for (const c of candidates) {
-    if (MediaRecorder.isTypeSupported(c)) return c;
+    try {
+      if (MediaRecorder.isTypeSupported(c)) return c;
+    } catch {
+      // Ignorar codec no soportado
+    }
   }
-  return null;
+  return "";
+}
+
+function collectDeviceInfo(
+  recorderMode: "mediarecorder" | "wav_fallback" | "file_upload"
+): DeviceInfo {
+  if (typeof navigator === "undefined") {
+    return { recorder_mode: recorderMode };
+  }
+  const nav = navigator as Navigator & {
+    deviceMemory?: number;
+    connection?: { effectiveType?: string };
+  };
+  const ua = nav.userAgent || "";
+  const chromeMatch = ua.match(/Chrome\/(\d+)/);
+  const androidMatch = ua.match(/Android\s([\d.]+)/);
+  const uaShort = [
+    androidMatch ? `Android ${androidMatch[1]}` : nav.platform || "Web",
+    chromeMatch ? `Chrome ${chromeMatch[1]}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ")
+    .slice(0, 100);
+
+  return {
+    platform: (nav.platform || "").slice(0, 50) || undefined,
+    ua_short: uaShort || undefined,
+    memory_gb: typeof nav.deviceMemory === "number" ? nav.deviceMemory : null,
+    connection: nav.connection?.effectiveType ?? null,
+    recorder_mode: recorderMode,
+    screen:
+      typeof window !== "undefined"
+        ? `${window.innerWidth}x${window.innerHeight}`
+        : undefined,
+  };
 }
 
 function formatSeconds(ms: number): string {
@@ -44,6 +93,32 @@ function formatSeconds(ms: number): string {
   const m = Math.floor(totalSec / 60);
   const s = totalSec % 60;
   return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function readAudioFileDurationMs(url: string, maxMs: number): Promise<number> {
+  return new Promise((resolve) => {
+    const probe = document.createElement("audio");
+    const done = (ms: number) => {
+      probe.removeAttribute("src");
+      probe.load();
+      resolve(Math.min(maxMs, Math.max(600, Math.round(ms))));
+    };
+    const timer = setTimeout(() => done(4000), 2500);
+    probe.onloadedmetadata = () => {
+      clearTimeout(timer);
+      if (Number.isFinite(probe.duration) && probe.duration > 0) {
+        done(probe.duration * 1000);
+      } else {
+        done(4000);
+      }
+    };
+    probe.onerror = () => {
+      clearTimeout(timer);
+      done(4000);
+    };
+    probe.preload = "metadata";
+    probe.src = url;
+  });
 }
 
 export default function RecorderWorkspace({
@@ -76,6 +151,9 @@ export default function RecorderWorkspace({
   const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
   const [recordedMs, setRecordedMs] = useState(0);
   const [recordedMime, setRecordedMime] = useState("audio/webm");
+  const [recorderModeUsed, setRecorderModeUsed] = useState<
+    "mediarecorder" | "wav_fallback" | "file_upload"
+  >("mediarecorder");
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
   const [statusLive, setStatusLive] = useState("");
 
@@ -85,7 +163,7 @@ export default function RecorderWorkspace({
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   // Cola offline
-  const [queue, setQueue] = useState<QueuedRecording[]>([]);
+  const [queue, setQueue] = useState<QueuedRecordingMeta[]>([]);
   const [sentHistory, setSentHistory] = useState<SentRecordSummary[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncTotal, setSyncTotal] = useState(0);
@@ -94,6 +172,7 @@ export default function RecorderWorkspace({
   const [isOnline, setIsOnline] = useState(true);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const wavRecorderRef = useRef<WavRecorderHandle | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -104,12 +183,27 @@ export default function RecorderWorkspace({
 
   const currentPrompt = promptsList[currentIdx] ?? null;
 
+  const checkStorageQuota = useCallback(async () => {
+    if (typeof navigator === "undefined" || !navigator.storage?.estimate) return;
+    try {
+      const { usage, quota } = await navigator.storage.estimate();
+      if (usage && quota && usage / quota > 0.8) {
+        setStorageWarning(true);
+      } else {
+        setStorageWarning(false);
+      }
+    } catch {
+      // Ignorar si el navegador no soporta estimate
+    }
+  }, []);
+
   const refreshQueueState = useCallback(async () => {
     const { getQueue, getSentHistory } = await import("@/lib/offlineQueue");
     const [q, s] = await Promise.all([getQueue(), getSentHistory()]);
     setQueue(q);
     setSentHistory(s);
-  }, []);
+    await checkStorageQuota();
+  }, [checkStorageQuota]);
 
   const syncQueue = useCallback(
     async (force = false) => {
@@ -134,7 +228,7 @@ export default function RecorderWorkspace({
     [refreshQueueState]
   );
 
-  // Inicialización: SW, persistencia de almacenamiento, identidad local, caché de frases
+  // Inicialización: SW, persistencia de almacenamiento, caché de frases
   useEffect(() => {
     setIsOnline(navigator.onLine);
 
@@ -145,18 +239,8 @@ export default function RecorderWorkspace({
     if (navigator.storage?.persist) {
       navigator.storage.persist().catch(() => {});
     }
-    if (navigator.storage?.estimate) {
-      navigator.storage
-        .estimate()
-        .then(({ usage, quota }) => {
-          if (usage && quota && usage / quota > 0.85) {
-            setStorageWarning(true);
-          }
-        })
-        .catch(() => {});
-    }
+    void checkStorageQuota();
 
-    // IntersectionObserver ligero para .reveal
     const isLite = document.documentElement.hasAttribute("data-lite");
     const reveals = document.querySelectorAll(".reveal");
     if (!isLite && "IntersectionObserver" in window) {
@@ -176,17 +260,19 @@ export default function RecorderWorkspace({
       reveals.forEach((el) => el.classList.add("is-in"));
     }
 
-    // Cargar caché de frases
     void (async () => {
       const { get: idbGet, set: idbSet } = await import("idb-keyval");
       if (initialPrompts.length > 0) {
-        await idbSet(PROMPTS_CACHE_KEY_PREFIX + token, initialPrompts).catch(() => {});
-      } else {
-        const cached = await idbGet<PromptItem[]>(PROMPTS_CACHE_KEY_PREFIX + token).catch(
-          () => undefined
+        await idbSet(PROMPTS_CACHE_KEY_PREFIX + token, initialPrompts).catch(
+          () => {}
         );
+      } else {
+        const cached = await idbGet<PromptItem[]>(
+          PROMPTS_CACHE_KEY_PREFIX + token
+        ).catch(() => undefined);
         if (cached && cached.length > 0) {
           setPromptsList(cached);
+          setStep("record");
         }
       }
 
@@ -213,7 +299,7 @@ export default function RecorderWorkspace({
       window.removeEventListener("offline", onOffline);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [initialPrompts, refreshQueueState, syncQueue, token]);
+  }, [checkStorageQuota, initialPrompts, refreshQueueState, syncQueue, token]);
 
   // Avisar antes de cerrar si hay pendientes
   useEffect(() => {
@@ -248,18 +334,74 @@ export default function RecorderWorkspace({
   useEffect(() => {
     return () => {
       cleanupRecordingResources();
+      if (wavRecorderRef.current) {
+        wavRecorderRef.current.cancel();
+        wavRecorderRef.current = null;
+      }
       if (recordedUrl) URL.revokeObjectURL(recordedUrl);
     };
   }, [cleanupRecordingResources, recordedUrl]);
 
+  const finalizeRecordedBlob = useCallback(
+    async (
+      rawBlob: Blob,
+      durationMs: number,
+      mime: string,
+      usedMode: "mediarecorder" | "wav_fallback"
+    ) => {
+      const { ensureWebmDuration } = await import("@/lib/webmDuration");
+      const fixedBlob = await ensureWebmDuration(rawBlob, durationMs);
+      const baseMime =
+        (mime || fixedBlob.type || "audio/webm").split(";")[0] || "audio/webm";
+
+      if (recordedUrl) URL.revokeObjectURL(recordedUrl);
+      const url = URL.createObjectURL(fixedBlob);
+      setRecordedBlob(fixedBlob);
+      setRecordedUrl(url);
+      setRecordedMs(durationMs);
+      setRecordedMime(baseMime);
+      setRecorderModeUsed(usedMode);
+      setPlayProgress(0);
+      setIsPlaying(false);
+
+      if (durationMs < 600) {
+        setWarningMsg(STRINGS.recorder.tooShort);
+      } else if (maxPeakRef.current >= 0.96) {
+        setWarningMsg(STRINGS.recorder.tooLoud);
+      } else if (fixedBlob.size > maxBytes) {
+        setWarningMsg(
+          "El audio supera el tamaño máximo. Intenta grabarlo más corto."
+        );
+      }
+
+      setStep("review");
+      setStatusLive("Grabación lista para escuchar.");
+    },
+    [maxBytes, recordedUrl]
+  );
+
   const stopRecording = useCallback(() => {
+    const durationMs = Math.min(
+      maxMs,
+      Math.max(100, Date.now() - startTimeRef.current)
+    );
+
+    if (wavRecorderRef.current) {
+      const wavBlob = wavRecorderRef.current.stop();
+      wavRecorderRef.current = null;
+      setIsRecording(false);
+      cleanupRecordingResources();
+      void finalizeRecordedBlob(wavBlob, durationMs, "audio/wav", "wav_fallback");
+      return;
+    }
+
     const rec = mediaRecorderRef.current;
     if (rec && rec.state !== "inactive") {
       rec.stop();
     }
     setIsRecording(false);
     cleanupRecordingResources();
-  }, [cleanupRecordingResources]);
+  }, [cleanupRecordingResources, finalizeRecordedBlob, maxMs]);
 
   const startRecording = async () => {
     setWarningMsg(null);
@@ -267,8 +409,7 @@ export default function RecorderWorkspace({
     setClipped(false);
     maxPeakRef.current = 0;
 
-    const mime = pickRecorderMime();
-    if (!mime || !navigator.mediaDevices?.getUserMedia) {
+    if (!navigator.mediaDevices?.getUserMedia) {
       setMicDenied(true);
       return;
     }
@@ -284,83 +425,96 @@ export default function RecorderWorkspace({
       });
       streamRef.current = stream;
 
-      // Medidor de nivel a <= 15 fps
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = new AudioCtx();
-        audioCtxRef.current = ctx;
-        const source = ctx.createMediaStreamSource(stream);
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
-        source.connect(analyser);
-        const dataArray = new Uint8Array(analyser.frequencyBinCount);
-        let lastFrame = 0;
+      const mime = pickRecorderMime();
+      let startedMediaRecorder = false;
 
-        const tick = (ts: number) => {
-          if (ts - lastFrame >= 66) {
-            lastFrame = ts;
-            analyser.getByteTimeDomainData(dataArray);
-            let peak = 0;
-            for (let i = 0; i < dataArray.length; i++) {
-              const v = Math.abs((dataArray[i]! - 128) / 128);
-              if (v > peak) peak = v;
+      if (mime !== null) {
+        try {
+          const options: MediaRecorderOptions = mime
+            ? { mimeType: mime, audioBitsPerSecond: 48000 }
+            : { audioBitsPerSecond: 48000 };
+          const recorder = new MediaRecorder(stream, options);
+          mediaRecorderRef.current = recorder;
+          chunksRef.current = [];
+
+          // Medidor de nivel a <= 15 fps (ligero para Android Go)
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext })
+              .webkitAudioContext;
+          if (AudioCtx) {
+            try {
+              const ctx = new AudioCtx();
+              audioCtxRef.current = ctx;
+              const source = ctx.createMediaStreamSource(stream);
+              const analyser = ctx.createAnalyser();
+              analyser.fftSize = 256;
+              source.connect(analyser);
+              const dataArray = new Uint8Array(analyser.frequencyBinCount);
+              let lastFrame = 0;
+
+              const tick = (ts: number) => {
+                if (ts - lastFrame >= 66) {
+                  lastFrame = ts;
+                  analyser.getByteTimeDomainData(dataArray);
+                  let peak = 0;
+                  for (let i = 0; i < dataArray.length; i++) {
+                    const v = Math.abs((dataArray[i]! - 128) / 128);
+                    if (v > peak) peak = v;
+                  }
+                  if (peak > maxPeakRef.current) maxPeakRef.current = peak;
+                  setLevel(peak);
+                  if (peak >= 0.96) setClipped(true);
+                }
+                rafRef.current = requestAnimationFrame(tick);
+              };
+              rafRef.current = requestAnimationFrame(tick);
+            } catch {
+              // Medidor opcional: si falla AudioContext, grabar igual
             }
-            if (peak > maxPeakRef.current) maxPeakRef.current = peak;
-            setLevel(peak);
-            if (peak >= 0.96) setClipped(true);
           }
-          rafRef.current = requestAnimationFrame(tick);
-        };
-        rafRef.current = requestAnimationFrame(tick);
+
+          recorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
+          };
+
+          recorder.onstop = () => {
+            const durationMs = Math.min(
+              maxMs,
+              Math.max(100, Date.now() - startTimeRef.current)
+            );
+            const effectiveMime =
+              recorder.mimeType || mime || chunksRef.current[0]?.type || "audio/webm";
+            const rawBlob = new Blob(chunksRef.current, { type: effectiveMime });
+            void finalizeRecordedBlob(
+              rawBlob,
+              durationMs,
+              effectiveMime,
+              "mediarecorder"
+            );
+          };
+
+          recorder.start(250);
+          startedMediaRecorder = true;
+        } catch {
+          startedMediaRecorder = false;
+        }
       }
 
-      const recorder = new MediaRecorder(stream, {
-        mimeType: mime,
-        audioBitsPerSecond: 48000,
-      });
-      mediaRecorderRef.current = recorder;
-      chunksRef.current = [];
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
-      };
-
-      recorder.onstop = async () => {
-        const durationMs = Math.min(maxMs, Math.max(100, Date.now() - startTimeRef.current));
-        const rawBlob = new Blob(chunksRef.current, { type: mime });
-        const { ensureWebmDuration } = await import("@/lib/webmDuration");
-        const fixedBlob = await ensureWebmDuration(rawBlob, durationMs);
-        const baseMime = mime.split(";")[0] || "audio/webm";
-
-        if (recordedUrl) URL.revokeObjectURL(recordedUrl);
-        const url = URL.createObjectURL(fixedBlob);
-        setRecordedBlob(fixedBlob);
-        setRecordedUrl(url);
-        setRecordedMs(durationMs);
-        setRecordedMime(baseMime);
-        setPlayProgress(0);
-        setIsPlaying(false);
-
-        if (durationMs < 600) {
-          setWarningMsg(STRINGS.recorder.tooShort);
-        } else if (maxPeakRef.current >= 0.96) {
-          setWarningMsg(STRINGS.recorder.tooLoud);
-        } else if (fixedBlob.size > maxBytes) {
-          setWarningMsg("El audio supera el tamaño máximo. Intenta grabarlo más corto.");
-        }
-
-        setStep("review");
-        setStatusLive("Grabación lista para escuchar.");
-      };
+      // Alternativa robusta: grabador WAV 16 kHz por Web Audio API si MediaRecorder no existe o falló
+      if (!startedMediaRecorder) {
+        const { startWavFallbackRecorder } = await import("@/lib/wavRecorder");
+        wavRecorderRef.current = startWavFallbackRecorder(stream, (peak) => {
+          if (peak > maxPeakRef.current) maxPeakRef.current = peak;
+          setLevel(peak);
+          if (peak >= 0.96) setClipped(true);
+        });
+      }
 
       startTimeRef.current = Date.now();
       setElapsedMs(0);
       setIsRecording(true);
       setStatusLive("Grabando audio en miskito.");
-      recorder.start(250);
 
       timerRef.current = setInterval(() => {
         const ms = Date.now() - startTimeRef.current;
@@ -385,10 +539,12 @@ export default function RecorderWorkspace({
     const baseMime = (file.type || "audio/webm").split(";")[0]!;
     if (recordedUrl) URL.revokeObjectURL(recordedUrl);
     const url = URL.createObjectURL(file);
+    const realMs = await readAudioFileDurationMs(url, maxMs);
     setRecordedBlob(file);
     setRecordedUrl(url);
-    setRecordedMs(5000);
+    setRecordedMs(realMs);
     setRecordedMime(baseMime);
+    setRecorderModeUsed("file_upload");
     setWarningMsg(null);
     setStep("review");
   };
@@ -433,29 +589,50 @@ export default function RecorderWorkspace({
       return;
     }
 
-    const textEs = mode === "guided" ? currentPrompt?.text_es ?? "" : freeEs.trim();
-    const textMi = mode === "guided" ? currentPrompt?.text_mi ?? "" : freeMi.trim();
-    const promptId = mode === "guided" ? currentPrompt?.id ?? null : null;
+    const textEs =
+      mode === "guided" ? (currentPrompt?.text_es ?? "") : freeEs.trim();
+    const textMi =
+      mode === "guided" ? (currentPrompt?.text_mi ?? "") : freeMi.trim();
+    const promptId = mode === "guided" ? (currentPrompt?.id ?? null) : null;
 
-    const { enqueueRecording } = await import("@/lib/offlineQueue");
-    await enqueueRecording({
-      client_uuid: crypto.randomUUID(),
-      token,
-      contributor_id: identity.contributor_id,
-      prompt_id: promptId,
-      source_type: mode,
-      text_es: textEs,
-      text_mi: textMi,
-      blob: recordedBlob,
-      mime: recordedMime,
-      bytes: recordedBlob.size,
-      ms: recordedMs,
-      created_at: Date.now(),
-    });
+    try {
+      const { enqueueRecording, StorageQuotaError } = await import(
+        "@/lib/offlineQueue"
+      );
+      try {
+        await enqueueRecording({
+          client_uuid: generateClientUuid(),
+          token,
+          contributor_id: identity.contributor_id,
+          prompt_id: promptId,
+          source_type: mode,
+          text_es: textEs,
+          text_mi: textMi,
+          blob: recordedBlob,
+          mime: recordedMime,
+          bytes: recordedBlob.size,
+          ms: recordedMs,
+          device_info: collectDeviceInfo(recorderModeUsed),
+          created_at: Date.now(),
+        });
+      } catch (err) {
+        if (err instanceof StorageQuotaError) {
+          setStorageWarning(true);
+          setWarningMsg(STRINGS.recorder.storageLow);
+          return;
+        }
+        throw err;
+      }
+    } catch {
+      setWarningMsg(STRINGS.recorder.errorGeneric);
+      return;
+    }
 
     await refreshQueueState();
     setStatusLive(
-      navigator.onLine ? STRINGS.recorder.savedOnPhone : STRINGS.recorder.offlineNotice
+      navigator.onLine
+        ? STRINGS.recorder.savedOnPhone
+        : STRINGS.recorder.offlineNotice
     );
     setLocalAttempts(0);
     setWarningMsg(null);
@@ -481,7 +658,9 @@ export default function RecorderWorkspace({
   const pendingCount = queue.length;
   const failedCount = queue.filter((q) => q.attempts > 0).length;
   const progressRatio =
-    promptsList.length > 0 ? Math.min(1, (currentIdx + 1) / promptsList.length) : 1;
+    promptsList.length > 0
+      ? Math.min(1, (currentIdx + 1) / promptsList.length)
+      : 1;
 
   return (
     <div className="collab-root">
@@ -585,7 +764,10 @@ export default function RecorderWorkspace({
                 {mode === "guided" && (
                   <div className="progress-head">
                     <span className="small-copy">
-                      {STRINGS.recorder.counter(currentIdx + 1, promptsList.length)}
+                      {STRINGS.recorder.counter(
+                        currentIdx + 1,
+                        promptsList.length
+                      )}
                     </span>
                     <button
                       type="button"
@@ -614,15 +796,22 @@ export default function RecorderWorkspace({
                     {mode === "guided" ? currentPrompt?.text_mi : freeMi}
                   </h2>
                   {mode === "guided" && currentPrompt?.phonetic_hint && (
-                    <p className="small-copy mt-2">{currentPrompt.phonetic_hint}</p>
+                    <p className="small-copy mt-2">
+                      {currentPrompt.phonetic_hint}
+                    </p>
                   )}
                 </div>
 
                 {micDenied ? (
                   <div className="card mt-4">
                     <p className="text-danger">{STRINGS.recorder.micDeniedTitle}</p>
-                    <p className="small-copy mt-2">{STRINGS.recorder.micDeniedBody}</p>
-                    <label className="btn-secondary btn-full mt-4" htmlFor="audio-file-input">
+                    <p className="small-copy mt-2">
+                      {STRINGS.recorder.micDeniedBody}
+                    </p>
+                    <label
+                      className="btn-secondary btn-full mt-4"
+                      htmlFor="audio-file-input"
+                    >
                       {STRINGS.recorder.uploadFallbackLabel}
                     </label>
                     <input
@@ -639,9 +828,15 @@ export default function RecorderWorkspace({
                     <div className="meter-wrap" aria-hidden="true">
                       <div
                         className={`meter-bar ${
-                          clipped ? "meter-red" : level > 0.7 ? "meter-amber" : "meter-green"
+                          clipped
+                            ? "meter-red"
+                            : level > 0.7
+                              ? "meter-amber"
+                              : "meter-green"
                         }`}
-                        style={{ transform: `scaleY(${Math.max(0.08, Math.min(1, level))})` }}
+                        style={{
+                          transform: `scaleY(${Math.max(0.08, Math.min(1, level))})`,
+                        }}
                       />
                     </div>
 
@@ -650,16 +845,42 @@ export default function RecorderWorkspace({
                       className={`rec-btn ${isRecording ? "rec-btn-active" : ""}`}
                       onClick={isRecording ? stopRecording : startRecording}
                       aria-label={
-                        isRecording ? STRINGS.recorder.stopBtn : STRINGS.recorder.recordBtn
+                        isRecording
+                          ? STRINGS.recorder.stopBtn
+                          : STRINGS.recorder.recordBtn
                       }
                     >
                       {isRecording ? (
-                        <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
-                          <rect x="6" y="6" width="16" height="16" rx="3" fill="#ffffff" />
+                        <svg
+                          width="28"
+                          height="28"
+                          viewBox="0 0 28 28"
+                          aria-hidden="true"
+                        >
+                          <rect
+                            x="6"
+                            y="6"
+                            width="16"
+                            height="16"
+                            rx="3"
+                            fill="#ffffff"
+                          />
                         </svg>
                       ) : (
-                        <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
-                          <rect x="12" y="5" width="8" height="14" rx="4" fill="#ffffff" />
+                        <svg
+                          width="32"
+                          height="32"
+                          viewBox="0 0 32 32"
+                          aria-hidden="true"
+                        >
+                          <rect
+                            x="12"
+                            y="5"
+                            width="8"
+                            height="14"
+                            rx="4"
+                            fill="#ffffff"
+                          />
                           <path
                             d="M8 16a8 8 0 0 0 16 0"
                             fill="none"
@@ -723,7 +944,9 @@ export default function RecorderWorkspace({
                         Number.isFinite(el.duration) && el.duration > 0
                           ? el.duration
                           : recordedMs / 1000;
-                      setPlayProgress(dur > 0 ? Math.min(1, el.currentTime / dur) : 0);
+                      setPlayProgress(
+                        dur > 0 ? Math.min(1, el.currentTime / dur) : 0
+                      );
                     }}
                     onEnded={() => {
                       setIsPlaying(false);
@@ -761,10 +984,18 @@ export default function RecorderWorkspace({
               )}
 
               <div className="row-actions mt-6">
-                <button type="button" className="btn-secondary" onClick={handleRetry}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={handleRetry}
+                >
                   {STRINGS.recorder.retryBtn}
                 </button>
-                <button type="button" className="btn-primary" onClick={handleSend}>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => void handleSend()}
+                >
                   {STRINGS.recorder.sendBtn}
                 </button>
               </div>
@@ -777,7 +1008,9 @@ export default function RecorderWorkspace({
             <p className="eyebrow">{STRINGS.thanks.eyebrow}</p>
             <h1 className="hero-title grad">{STRINGS.thanks.headline}</h1>
             <p className="lead mt-4">{STRINGS.thanks.body}</p>
-            <p className="small-copy mt-2">{STRINGS.recorder.progressEncouragement}</p>
+            <p className="small-copy mt-2">
+              {STRINGS.recorder.progressEncouragement}
+            </p>
 
             {pendingCount > 0 && (
               <div className="banner-warn mt-4" role="alert">
@@ -836,7 +1069,12 @@ export default function RecorderWorkspace({
       )}
 
       {sheetOpen && (
-        <div className="sheet-backdrop" role="dialog" aria-modal="true" aria-label={STRINGS.queueSheet.title}>
+        <div
+          className="sheet-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={STRINGS.queueSheet.title}
+        >
           <div className="sheet-panel">
             <div className="row-between">
               <h2 className="h3">{STRINGS.queueSheet.title}</h2>

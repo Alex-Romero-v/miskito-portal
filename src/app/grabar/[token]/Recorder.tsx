@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
 import { STRINGS } from "@/lib/strings.es";
+import { generateClientUuid } from "@/lib/uuid";
 import type { PromptItem, StoredIdentity } from "./RecorderWorkspace";
 
 const RecorderWorkspace = dynamic(() => import("./RecorderWorkspace"), {
@@ -65,10 +66,16 @@ export default function Recorder({
 
   const handleRegister = async () => {
     if (!consentChecked || registering) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setWarningMsg(
+        "Sin internet. Conéctate un momento para iniciar tu sesión anónima; luego podrás grabar sin señal."
+      );
+      return;
+    }
     setRegistering(true);
     setWarningMsg(null);
     try {
-      const clientUuid = crypto.randomUUID();
+      const clientUuid = generateClientUuid();
       const res = await fetch("/api/contribute/register", {
         method: "POST",
         headers: {

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or } from "drizzle-orm";
 import { getDb } from "@/lib/db";
-import { auditLog, recordings } from "@/lib/schema";
+import { auditLog, recordings, type StorageProvider } from "@/lib/schema";
 import { getAdminSession } from "@/lib/auth";
 import { deleteObject } from "@/lib/storage";
 import { purgeRawSchema } from "@/lib/validate";
@@ -25,6 +25,7 @@ export async function POST(req: NextRequest) {
   }
 
   let ids: string[] | undefined;
+  let includeDeleted = true;
   if (!dryRun) {
     const parsed = purgeRawSchema.safeParse(body);
     if (!parsed.success) {
@@ -34,20 +35,25 @@ export async function POST(req: NextRequest) {
       );
     }
     ids = parsed.data.ids;
-  } else if (
-    body &&
-    typeof body === "object" &&
-    "ids" in body &&
-    Array.isArray((body as { ids?: unknown }).ids)
-  ) {
-    ids = (body as { ids: string[] }).ids.filter((x) => typeof x === "string");
+    includeDeleted = parsed.data.include_deleted;
+  } else if (body && typeof body === "object") {
+    if ("ids" in body && Array.isArray((body as { ids?: unknown }).ids)) {
+      ids = (body as { ids: string[] }).ids.filter((x) => typeof x === "string");
+    }
+    if (
+      "include_deleted" in body &&
+      typeof (body as { include_deleted?: unknown }).include_deleted === "boolean"
+    ) {
+      includeDeleted = (body as { include_deleted: boolean }).include_deleted;
+    }
   }
 
   const db = getDb();
-  const baseCond = and(
-    eq(recordings.status, "anonymized"),
-    isNotNull(recordings.rawMiKey)
-  );
+  const eligibilityCond = includeDeleted
+    ? or(eq(recordings.status, "anonymized"), isNotNull(recordings.deletedAt))
+    : eq(recordings.status, "anonymized");
+
+  const baseCond = and(eligibilityCond, isNotNull(recordings.rawMiKey));
   const whereClause =
     ids && ids.length > 0 ? and(baseCond, inArray(recordings.id, ids)) : baseCond;
 
@@ -55,7 +61,9 @@ export async function POST(req: NextRequest) {
     .select({
       id: recordings.id,
       rawMiKey: recordings.rawMiKey,
+      rawMiUrl: recordings.rawMiUrl,
       rawMiBytes: recordings.rawMiBytes,
+      storageProvider: recordings.storageProvider,
     })
     .from(recordings)
     .where(whereClause);
@@ -80,10 +88,13 @@ export async function POST(req: NextRequest) {
   for (const item of targets) {
     if (!item.rawMiKey) continue;
     try {
-      await deleteObject(item.rawMiKey);
+      await deleteObject(item.rawMiKey, {
+        provider: item.storageProvider as StorageProvider,
+        blobUrl: item.rawMiUrl,
+      });
       await db
         .update(recordings)
-        .set({ rawMiKey: null, rawPurgedAt: purgedAt })
+        .set({ rawMiKey: null, rawMiUrl: null, rawPurgedAt: purgedAt })
         .where(eq(recordings.id, item.id));
       purgedIds.push(item.id);
     } catch {

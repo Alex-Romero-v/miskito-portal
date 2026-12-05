@@ -34,7 +34,17 @@ export default function LoginForm() {
         return;
       }
 
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+
+      if (res.status === 503 || res.status >= 500) {
+        setErrorMsg(
+          data.error === "server_not_configured"
+            ? "Falta configurar DATABASE_URL o los secretos de sesión en Vercel. Revisa /api/health e INFORME.md."
+            : "No se pudo conectar con la base de datos. Verifica DATABASE_URL y que las migraciones estén aplicadas."
+        );
+        return;
+      }
+
       if (!res.ok) {
         if (data.error === "totp_required") {
           setNeedTotp(true);
@@ -48,7 +58,7 @@ export default function LoginForm() {
       router.push("/admin");
       router.refresh();
     } catch {
-      setErrorMsg("Correo o contraseña incorrectos");
+      setErrorMsg("Error de red al intentar iniciar sesión. Intenta nuevamente.");
     } finally {
       setSubmitting(false);
     }

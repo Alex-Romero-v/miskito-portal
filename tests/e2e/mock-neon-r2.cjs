@@ -1,6 +1,7 @@
-// Mock preload for E2E tests and screenshot capture without real Neon DB or R2.
+// Mock preload for E2E tests without real Neon DB or R2.
 // Loaded via NODE_OPTIONS="--require ./tests/e2e/mock-neon-r2.cjs" only during local test runs.
 const bcrypt = require("bcryptjs");
+const crypto = require("node:crypto");
 
 const ADMIN_ID = "11111111-1111-1111-1111-111111111111";
 const LINK_ID = "22222222-2222-2222-2222-222222222222";
@@ -8,6 +9,15 @@ const CONTRIB_ID = "33333333-3333-3333-3333-333333333333";
 const REC_ID_1 = "44444444-4444-4444-4444-444444444444";
 const REC_ID_2 = "55555555-5555-5555-5555-555555555555";
 const ADMIN_HASH = bcrypt.hashSync("test-password-1234567890", 4);
+
+const SAMPLE_AUDIO = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02, 0x03, 0x04]);
+const SAMPLE_SHA256 = crypto.createHash("sha256").update(SAMPLE_AUDIO).digest("hex");
+
+// Almacén en memoria para objetos subidos por PUT durante E2E
+const r2Objects = new Map([
+  ["raw_mi/2026/12/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.webm", SAMPLE_AUDIO],
+  ["raw_mi/2026/12/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.webm", SAMPLE_AUDIO],
+]);
 
 const state = {
   admins: [
@@ -17,6 +27,7 @@ const state = {
       password_hash: ADMIN_HASH,
       totp_secret_enc: null,
       created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+      updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
     },
   ],
   invite_links: [
@@ -29,19 +40,21 @@ const state = {
       max_contributors: 50,
       max_recordings: 500,
       created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+      updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
     },
   ],
   contributors: [
     {
       id: CONTRIB_ID,
       invite_link_id: LINK_ID,
-      anon_code: "MSK-001",
+      anon_code: "VOZ-001",
       alias: "Hablante 1",
-      dialect_region: "Costa Caribe Norte (Bilwi)",
-      voice_gender: "femenino",
+      dialect_region: "litoral",
+      voice_gender: "F",
       consent_given: true,
       consent_at: new Date("2026-12-01T10:00:00Z").toISOString(),
       created_at: new Date("2026-12-01T10:00:00Z").toISOString(),
+      updated_at: new Date("2026-12-01T10:00:00Z").toISOString(),
     },
   ],
   prompts: [
@@ -58,6 +71,7 @@ const state = {
       target_takes: 3,
       is_active: true,
       created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+      updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
     },
     {
       id: "u01_002",
@@ -72,20 +86,7 @@ const state = {
       target_takes: 3,
       is_active: true,
       created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
-    },
-    {
-      id: "u02_001",
-      unit_id: "unidad_02_familia",
-      order_index: 3,
-      text_es: "Mi familia vive cerca del río.",
-      text_mi: "Yang taya ba awala lamara iwi sa.",
-      literal_gloss: "Mi familia río cerca vive",
-      grammar_note: null,
-      phonetic_hint: "yang ta-ya ba a-wa-la la-ma-ra i-wi sa",
-      conflict_group_id: null,
-      target_takes: 3,
-      is_active: true,
-      created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+      updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
     },
   ],
   recordings: [
@@ -93,41 +94,61 @@ const state = {
       id: REC_ID_1,
       prompt_id: "u01_001",
       contributor_id: CONTRIB_ID,
-      source_type: "prompt",
+      source_type: "guided",
       text_es: "Buenos días, ¿cómo estás?",
       text_mi: "Naksa, ¿nahki sa?",
-      raw_mi_key: "raw/u01_001_1.webm",
+      raw_mi_key: "raw_mi/2026/12/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.webm",
+      raw_mi_url: null,
       raw_mi_mime: "audio/webm",
-      raw_mi_bytes: 24500,
+      raw_mi_bytes: SAMPLE_AUDIO.byteLength,
       raw_mi_ms: 2100,
-      status: "pending",
+      raw_mi_sha256: SAMPLE_SHA256,
+      sha256_verified: true,
+      verified_at: new Date("2026-12-02T12:00:05Z").toISOString(),
+      storage_provider: "r2",
+      device_info: { ua_short: "Android 11 · Chrome 88", recorder_mode: "mediarecorder" },
+      recorded_at: new Date("2026-12-02T12:00:00Z").toISOString(),
+      status: "verified",
       anon_engine: null,
       review_notes: null,
       reviewed_by: null,
       reviewed_at: null,
+      deleted_at: null,
+      deleted_by: null,
       raw_purged_at: null,
       client_uuid: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
       created_at: new Date("2026-12-02T12:00:00Z").toISOString(),
+      updated_at: new Date("2026-12-02T12:00:05Z").toISOString(),
     },
     {
       id: REC_ID_2,
       prompt_id: "u01_002",
       contributor_id: CONTRIB_ID,
-      source_type: "prompt",
+      source_type: "guided",
       text_es: "Estoy bien, gracias.",
       text_mi: "Yang pain sna, tingki.",
-      raw_mi_key: "raw/u01_002_1.webm",
+      raw_mi_key: "raw_mi/2026/12/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.webm",
+      raw_mi_url: null,
       raw_mi_mime: "audio/webm",
-      raw_mi_bytes: 19800,
+      raw_mi_bytes: SAMPLE_AUDIO.byteLength,
       raw_mi_ms: 1850,
-      status: "approved_raw",
+      raw_mi_sha256: SAMPLE_SHA256,
+      sha256_verified: true,
+      verified_at: new Date("2026-12-02T12:15:05Z").toISOString(),
+      storage_provider: "r2",
+      device_info: { ua_short: "Android 11 · Chrome 88", recorder_mode: "mediarecorder" },
+      recorded_at: new Date("2026-12-02T12:15:00Z").toISOString(),
+      status: "approved",
       anon_engine: null,
       review_notes: "Audio claro",
       reviewed_by: ADMIN_ID,
       reviewed_at: new Date("2026-12-02T13:00:00Z").toISOString(),
+      deleted_at: null,
+      deleted_by: null,
       raw_purged_at: null,
       client_uuid: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
       created_at: new Date("2026-12-02T12:15:00Z").toISOString(),
+      updated_at: new Date("2026-12-02T13:00:00Z").toISOString(),
     },
   ],
   rate_limits: new Map(),
@@ -137,7 +158,6 @@ function parseSelectColumns(query) {
   const m = query.match(/^select\s+([\s\S]+?)\s+from\s+/i);
   if (!m) return [];
   const raw = m[1];
-  // Split by comma outside parentheses
   const cols = [];
   let depth = 0;
   let cur = "";
@@ -169,6 +189,7 @@ function formatResult(cols, rowObjects) {
       const val = obj[c.name];
       if (val === undefined || val === null) return null;
       if (typeof val === "boolean") return val ? "t" : "f";
+      if (typeof val === "object") return JSON.stringify(val);
       return String(val);
     })
   );
@@ -179,8 +200,7 @@ function handleSql(query, params = []) {
   const q = query.trim();
   const ql = q.toLowerCase();
 
-  // Rate limits upsert
-  if (ql.includes("into \"rate_limits\"")) {
+  if (ql.includes('into "rate_limits"')) {
     const key = params[0] || "default";
     const cur = state.rate_limits.get(key) || 0;
     const next = cur + 1;
@@ -188,38 +208,31 @@ function handleSql(query, params = []) {
     return { rows: [[String(next)]], fields: [{ name: "count" }] };
   }
 
-  // Audit log insert
-  if (ql.includes("into \"audit_log\"")) {
+  if (ql.includes('into "audit_log"')) {
     return { rows: [], fields: [] };
   }
 
-  // Contributor insert
-  if (ql.includes("into \"contributors\"")) {
-    const cols = ["id", "anon_code"];
-    const newRow = {
-      id: CONTRIB_ID,
-      anon_code: "MSK-001",
-    };
-    return formatResult(cols.map((n) => ({ name: n })), [newRow]);
+  if (ql.includes('into "contributors"')) {
+    return formatResult(
+      [{ name: "id" }, { name: "anon_code" }],
+      [{ id: CONTRIB_ID, anon_code: "VOZ-001" }]
+    );
   }
 
-  // Recording insert
-  if (ql.includes("into \"recordings\"")) {
-    return { rows: [[REC_ID_1]], fields: [{ name: "id" }] };
+  if (ql.includes('into "recordings"')) {
+    const newId = crypto.randomUUID();
+    return { rows: [[newId]], fields: [{ name: "id" }] };
   }
 
-  // Prompt insert/update
-  if (ql.includes("into \"prompts\"") || ql.startsWith("update \"prompts\"")) {
+  if (ql.includes('into "prompts"') || ql.startsWith('update "prompts"')) {
     return { rows: [], fields: [] };
   }
 
-  // Invite link insert/update
-  if (ql.includes("into \"invite_links\"") || ql.startsWith("update \"invite_links\"")) {
+  if (ql.includes('into "invite_links"') || ql.startsWith('update "invite_links"')) {
     return { rows: [[LINK_ID]], fields: [{ name: "id" }] };
   }
 
-  // Recording update
-  if (ql.startsWith("update \"recordings\"")) {
+  if (ql.startsWith('update "recordings"')) {
     return { rows: [[REC_ID_1]], fields: [{ name: "id" }] };
   }
 
@@ -229,29 +242,36 @@ function handleSql(query, params = []) {
 
   const cols = parseSelectColumns(q);
 
-  // Count queries
+  // Aggregate count/sum queries
   if (ql.includes("count(") && !ql.includes("group by")) {
-    let val = 0;
-    if (ql.includes("from \"contributors\"")) val = state.contributors.length;
-    else if (ql.includes("from \"recordings\"")) {
-      if (ql.includes("'pending'")) val = state.recordings.filter((r) => r.status === "pending").length;
-      else if (ql.includes("'approved_raw'")) val = state.recordings.filter((r) => r.status === "approved_raw").length;
-      else if (ql.includes("'anonymized'")) val = state.recordings.filter((r) => r.status === "anonymized").length;
-      else val = state.recordings.length;
+    const row = {};
+    for (const c of cols) {
+      if (c.expr.toLowerCase().includes("sum(")) {
+        row[c.name] = state.recordings.reduce((a, r) => a + (r.raw_mi_bytes || 0), 0);
+      } else if (ql.includes('from "contributors"')) {
+        row[c.name] = state.contributors.length;
+      } else if (ql.includes('from "recordings"')) {
+        if (ql.includes("'verified'"))
+          row[c.name] = state.recordings.filter((r) => r.status === "verified").length;
+        else if (ql.includes("'approved'"))
+          row[c.name] = state.recordings.filter((r) => r.status === "approved").length;
+        else if (ql.includes("'anonymized'"))
+          row[c.name] = state.recordings.filter((r) => r.status === "anonymized").length;
+        else row[c.name] = state.recordings.length;
+      } else {
+        row[c.name] = 0;
+      }
     }
-    return formatResult(cols, [{ [cols[0]?.name || "value"]: val }]);
+    return formatResult(cols, [row]);
   }
 
-  // Unit stats in /admin dashboard
-  if (ql.includes("group by") && ql.includes("from \"prompts\"")) {
+  if (ql.includes("group by") && ql.includes('from "prompts"')) {
     return formatResult(cols, [
       { unit_id: "unidad_01_saludos", total_prompts: 2, recorded_prompts: 2 },
-      { unit_id: "unidad_02_familia", total_prompts: 1, recorded_prompts: 0 },
     ]);
   }
 
-  // Admins query
-  if (ql.includes("from \"admins\"")) {
+  if (ql.includes('from "admins"')) {
     const emailParam = params[0];
     const matched = emailParam
       ? state.admins.filter((a) => a.email === emailParam || a.id === emailParam)
@@ -259,33 +279,37 @@ function handleSql(query, params = []) {
     return formatResult(cols, matched);
   }
 
-  // Invite links query
-  if (ql.includes("from \"invite_links\"")) {
+  if (ql.includes('from "invite_links"')) {
     let matched = state.invite_links;
     if (params.length > 0 && typeof params[0] === "string") {
       if (params[0].startsWith("tkn_")) {
         matched = state.invite_links.filter((l) => l.token === params[0]);
-      } else if (ql.includes("\"id\" =")) {
+      } else if (ql.includes('"id" =')) {
         matched = state.invite_links.filter((l) => l.id === params[0]);
       }
     }
     return formatResult(cols, matched);
   }
 
-  // Contributors query
-  if (ql.includes("from \"contributors\"")) {
+  if (ql.includes('from "contributors"')) {
     return formatResult(cols, state.contributors);
   }
 
-  // Prompts query
-  if (ql.includes("from \"prompts\"")) {
+  if (ql.includes('from "prompts"')) {
     return formatResult(cols, state.prompts);
   }
 
-  // Recordings query (including joins with contributors / prompts)
-  if (ql.includes("from \"recordings\"")) {
+  if (ql.includes('from "recordings"')) {
+    // Búsqueda por client_uuid en upload-url / confirm
+    if (ql.includes('"client_uuid" =') && params[0]) {
+      const found = state.recordings.filter((r) => r.client_uuid === params[0]);
+      return formatResult(cols, found);
+    }
     const joined = state.recordings.map((r) => {
-      const c = state.contributors.find((x) => x.id === r.contributor_id) || state.contributors[0];
+      const c =
+        state.contributors.find((x) => x.id === r.contributor_id) ||
+        state.contributors[0];
+      const l = state.invite_links[0];
       const p = state.prompts.find((x) => x.id === r.prompt_id) || state.prompts[0];
       return {
         ...r,
@@ -294,22 +318,46 @@ function handleSql(query, params = []) {
         dialect_region: c?.dialect_region,
         voice_gender: c?.voice_gender,
         unit_id: p?.unit_id,
+        literal_gloss: p?.literal_gloss,
+        grammar_note: p?.grammar_note,
+        invite_link_label: l?.label,
+        invite_link_token: l?.token,
       };
     });
     const statusParam = params.find((p) =>
-      ["pending", "approved_raw", "rejected", "anonymized", "purged"].includes(p)
+      ["uploading", "received", "verified", "approved", "rejected", "anonymized"].includes(
+        p
+      )
     );
-    const filtered = statusParam ? joined.filter((r) => r.status === statusParam) : joined;
+    const filtered = statusParam
+      ? joined.filter((r) => r.status === statusParam)
+      : joined;
     return formatResult(cols, filtered);
   }
 
   return formatResult(cols, []);
 }
 
+function extractR2Key(urlStr) {
+  const u = new URL(urlStr);
+  const parts = u.pathname.replace(/^\/+/, "").split("/");
+  // quitar nombre del bucket (primer segmento)
+  return decodeURIComponent(parts.slice(1).join("/"));
+}
+
 const origFetch = globalThis.fetch;
 globalThis.fetch = async function mockedFetch(input, init) {
-  const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-  if (url.startsWith("https://localhost/sql") || url.startsWith("http://localhost/sql")) {
+  const url =
+    typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.toString()
+        : input.url;
+
+  if (
+    url.startsWith("https://localhost/sql") ||
+    url.startsWith("http://localhost/sql")
+  ) {
     const body = init && init.body ? JSON.parse(init.body) : {};
     const res = handleSql(body.query || "", body.params || []);
     return new Response(JSON.stringify(res), {
@@ -317,18 +365,46 @@ globalThis.fetch = async function mockedFetch(input, init) {
       headers: { "Content-Type": "application/json" },
     });
   }
+
   if (url.includes("r2.cloudflarestorage.com")) {
-    const method = (init && init.method) || "GET";
+    const method = ((init && init.method) || "GET").toUpperCase();
+    const key = extractR2Key(url);
+    if (method === "PUT") {
+      const buf = init?.body
+        ? new Uint8Array(
+            init.body instanceof ArrayBuffer
+              ? init.body
+              : ArrayBuffer.isView(init.body)
+                ? init.body.buffer
+                : await new Response(init.body).arrayBuffer()
+          )
+        : SAMPLE_AUDIO;
+      r2Objects.set(key, buf);
+      return new Response(null, { status: 200 });
+    }
     if (method === "HEAD") {
-      return new Response(null, { status: 200, headers: { "content-length": "24500", "content-type": "audio/webm" } });
+      const obj = r2Objects.get(key) || SAMPLE_AUDIO;
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "content-length": String(obj.byteLength),
+          "content-type": "audio/webm",
+        },
+      });
     }
     if (method === "GET") {
-      return new Response(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x00]), {
+      const obj = r2Objects.get(key) || SAMPLE_AUDIO;
+      return new Response(obj, {
         status: 200,
         headers: { "content-type": "audio/webm" },
       });
     }
+    if (method === "DELETE") {
+      r2Objects.delete(key);
+      return new Response(null, { status: 204 });
+    }
     return new Response(null, { status: 200 });
   }
+
   return origFetch.call(this, input, init);
 };

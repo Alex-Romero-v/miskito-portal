@@ -70,12 +70,17 @@ export async function PATCH(
   if (parsed.data.anon_engine !== undefined) {
     updateData.anonEngine = parsed.data.anon_engine;
   }
+  if (parsed.data.restore === true) {
+    updateData.deletedAt = null;
+    updateData.deletedBy = null;
+  }
 
   await db.update(recordings).set(updateData).where(eq(recordings.id, id));
 
   if (
     existing[0].promptId &&
-    (parsed.data.literal_gloss !== undefined || parsed.data.grammar_note !== undefined)
+    (parsed.data.literal_gloss !== undefined ||
+      parsed.data.grammar_note !== undefined)
   ) {
     const promptPatch: Partial<typeof prompts.$inferInsert> = {};
     if (parsed.data.literal_gloss !== undefined) {
@@ -90,16 +95,78 @@ export async function PATCH(
       .where(eq(prompts.id, existing[0].promptId));
   }
 
-  if (parsed.data.status === "approved_raw" || parsed.data.status === "rejected") {
+  if (parsed.data.restore === true) {
     await db.insert(auditLog).values({
       adminId: session.adminId,
-      action: parsed.data.status === "approved_raw" ? "approve" : "reject",
+      action: "restore",
       detail: { recording_id: id },
+    });
+  } else if (
+    parsed.data.status === "approved" ||
+    parsed.data.status === "rejected" ||
+    parsed.data.status === "anonymized"
+  ) {
+    await db.insert(auditLog).values({
+      adminId: session.adminId,
+      action: parsed.data.status === "rejected" ? "reject" : "approve",
+      detail: { recording_id: id, status: parsed.data.status },
     });
   }
 
   return NextResponse.json(
     { ok: true },
+    { headers: { "Cache-Control": "no-store" } }
+  );
+}
+
+/**
+ * Borrado lógico (soft delete): conserva la fila y el audio hasta la purga explícita.
+ */
+export async function DELETE(
+  _req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const session = await getAdminSession();
+  if (!session) {
+    return NextResponse.json(
+      { error: "unauthorized" },
+      { status: 401, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  const { id } = await context.params;
+  if (!/^[0-9a-f-]{36}$/i.test(id)) {
+    return NextResponse.json(
+      { error: "invalid_id" },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  const db = getDb();
+  const updated = await db
+    .update(recordings)
+    .set({
+      deletedAt: new Date(),
+      deletedBy: session.adminId,
+    })
+    .where(eq(recordings.id, id))
+    .returning({ id: recordings.id });
+
+  if (!updated[0]) {
+    return NextResponse.json(
+      { error: "not_found" },
+      { status: 404, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  await db.insert(auditLog).values({
+    adminId: session.adminId,
+    action: "soft_delete",
+    detail: { recording_id: id },
+  });
+
+  return NextResponse.json(
+    { ok: true, soft_deleted: true },
     { headers: { "Cache-Control": "no-store" } }
   );
 }

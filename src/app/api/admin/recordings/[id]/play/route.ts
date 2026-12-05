@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { getDb } from "@/lib/db";
-import { recordings } from "@/lib/schema";
+import { recordings, type StorageProvider } from "@/lib/schema";
 import { getAdminSession } from "@/lib/auth";
 import { presignGetObject } from "@/lib/storage";
 
@@ -29,8 +29,10 @@ export async function GET(
   const rows = await db
     .select({
       rawMiKey: recordings.rawMiKey,
+      rawMiUrl: recordings.rawMiUrl,
       rawMiMime: recordings.rawMiMime,
       rawMiMs: recordings.rawMiMs,
+      storageProvider: recordings.storageProvider,
     })
     .from(recordings)
     .where(eq(recordings.id, id))
@@ -53,6 +55,8 @@ export async function GET(
 
   const { url, expiresAt } = await presignGetObject({
     key: rec.rawMiKey,
+    provider: rec.storageProvider as StorageProvider,
+    blobUrl: rec.rawMiUrl,
     expiresInSeconds: 600,
   });
 

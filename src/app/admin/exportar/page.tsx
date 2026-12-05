@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { getAdminSession } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { recordings } from "@/lib/schema";
@@ -21,7 +21,11 @@ export default async function ExportPage() {
     })
     .from(recordings)
     .where(
-      and(eq(recordings.status, "approved_raw"), isNotNull(recordings.rawMiKey))
+      and(
+        eq(recordings.status, "approved"),
+        isNotNull(recordings.rawMiKey),
+        isNull(recordings.deletedAt)
+      )
     );
 
   const totalBytes = approved.reduce((acc, r) => acc + (r.rawMiBytes ?? 0), 0);

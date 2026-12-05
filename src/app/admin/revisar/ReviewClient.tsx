@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { DeviceInfo } from "@/lib/schema";
 
 interface RecordingRow {
   id: string;
+  client_uuid: string;
   prompt_id: string | null;
   unit_id: string | null;
   source_type: string;
@@ -15,23 +17,42 @@ interface RecordingRow {
   raw_mi_mime: string | null;
   raw_mi_bytes: number | null;
   raw_mi_ms: number | null;
+  raw_mi_sha256: string | null;
+  sha256_verified: boolean;
+  storage_provider: string;
+  device_info: DeviceInfo | null;
   status: string;
   anon_engine: string | null;
   review_notes: string | null;
+  deleted_at: string | null;
   created_at: string;
   anon_code: string;
+  invite_link_label: string | null;
 }
 
 const STATUS_FILTERS = [
-  { key: "pending", label: "Pendientes" },
-  { key: "approved_raw", label: "Aprobadas" },
+  { key: "verified", label: "Verificadas" },
+  { key: "approved", label: "Aprobadas" },
   { key: "anonymized", label: "Anonimizadas" },
   { key: "rejected", label: "Rechazadas" },
+  { key: "received", label: "Recibidas" },
+  { key: "uploading", label: "Subiendo" },
+  { key: "all", label: "Todas" },
 ];
 
+const STATUS_LABELS: Record<string, string> = {
+  uploading: "Subiendo",
+  received: "Recibida",
+  verified: "Verificada",
+  approved: "Aprobada",
+  anonymized: "Anonimizada",
+  rejected: "Rechazada",
+};
+
 export default function ReviewClient() {
-  const [statusFilter, setStatusFilter] = useState("pending");
+  const [statusFilter, setStatusFilter] = useState("verified");
   const [unitFilter, setUnitFilter] = useState("");
+  const [includeDeleted, setIncludeDeleted] = useState(false);
   const [items, setItems] = useState<RecordingRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -61,6 +82,7 @@ export default function ReviewClient() {
       const qs = new URLSearchParams();
       if (statusFilter) qs.set("status", statusFilter);
       if (unitFilter.trim()) qs.set("unit_id", unitFilter.trim());
+      if (includeDeleted) qs.set("include_deleted", "1");
       const res = await fetch(`/api/admin/recordings?${qs.toString()}`);
       if (!res.ok) throw new Error("fetch_failed");
       const data = (await res.json()) as { items: RecordingRow[] };
@@ -71,7 +93,7 @@ export default function ReviewClient() {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, unitFilter]);
+  }, [includeDeleted, statusFilter, unitFilter]);
 
   useEffect(() => {
     void loadList();
@@ -124,7 +146,7 @@ export default function ReviewClient() {
   }, [audioUrl, playbackRate]);
 
   const applyDecision = useCallback(
-    async (nextStatus: "approved_raw" | "rejected") => {
+    async (nextStatus: "approved" | "rejected") => {
       if (!selected || saving) return;
       setSaving(true);
       try {
@@ -150,6 +172,45 @@ export default function ReviewClient() {
     [editEs, editGloss, editGrammar, editMi, editNotes, saving, selected]
   );
 
+  const handleSoftDelete = async () => {
+    if (!selected || saving) return;
+    if (
+      !window.confirm(
+        "¿Mover esta grabación a la papelera (borrado lógico)? El audio seguirá protegido hasta que ejecutes una purga física con ELIMINAR."
+      )
+    ) {
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/admin/recordings/${selected.id}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        await loadList();
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRestore = async () => {
+    if (!selected || saving) return;
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/admin/recordings/${selected.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ restore: true }),
+      });
+      if (res.ok) {
+        await loadList();
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
   // Atajos de teclado: Espacio, A, R, J, K
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -160,7 +221,7 @@ export default function ReviewClient() {
         e.preventDefault();
         togglePlay();
       } else if (e.key.toLowerCase() === "a") {
-        void applyDecision("approved_raw");
+        void applyDecision("approved");
       } else if (e.key.toLowerCase() === "r") {
         void applyDecision("rejected");
       } else if (e.key.toLowerCase() === "j") {
@@ -213,6 +274,14 @@ export default function ReviewClient() {
           value={unitFilter}
           onChange={(e) => setUnitFilter(e.target.value)}
         />
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={includeDeleted}
+            onChange={(e) => setIncludeDeleted(e.target.checked)}
+          />
+          <span>Incluir papelera</span>
+        </label>
       </div>
 
       {loading && <p className="small-copy mt-4">Cargando grabaciones…</p>}
@@ -247,7 +316,10 @@ export default function ReviewClient() {
               >
                 <div className="row-between">
                   <strong>{rec.anon_code}</strong>
-                  <span className="small-copy">{rec.status}</span>
+                  <span className="small-copy">
+                    {STATUS_LABELS[rec.status] ?? rec.status}
+                    {rec.deleted_at ? " · Papelera" : ""}
+                  </span>
                 </div>
                 <p className="mt-1">{rec.text_mi}</p>
                 <span className="small-copy">{rec.text_es}</span>
@@ -258,11 +330,37 @@ export default function ReviewClient() {
           {selected && (
             <div className="card review-detail">
               <div className="row-between">
-                <strong>{selected.anon_code}</strong>
+                <div>
+                  <strong>{selected.anon_code}</strong>{" "}
+                  {selected.sha256_verified ? (
+                    <span className="badge-ok">SHA-256 ✓</span>
+                  ) : (
+                    <span className="badge-warn">Sin verificar</span>
+                  )}
+                  {selected.deleted_at && (
+                    <span className="badge-danger"> En papelera</span>
+                  )}
+                </div>
                 <span className="small-copy">
-                  {selected.raw_mi_ms ? `${(selected.raw_mi_ms / 1000).toFixed(1)} s` : "—"}
+                  {selected.raw_mi_ms
+                    ? `${(selected.raw_mi_ms / 1000).toFixed(1)} s`
+                    : "—"}
+                  {selected.raw_mi_bytes
+                    ? ` · ${Math.round(selected.raw_mi_bytes / 1024)} KB`
+                    : ""}
                 </span>
               </div>
+
+              <p className="small-copy mt-2">
+                Formato: {selected.raw_mi_mime ?? "—"} · Almacenamiento:{" "}
+                {selected.storage_provider}
+                {selected.device_info?.ua_short
+                  ? ` · ${selected.device_info.ua_short}`
+                  : ""}
+                {selected.device_info?.connection
+                  ? ` (${selected.device_info.connection})`
+                  : ""}
+              </p>
 
               {audioUrl ? (
                 <div className="player-row mt-4">
@@ -386,10 +484,29 @@ export default function ReviewClient() {
                   type="button"
                   className="btn-primary"
                   disabled={saving}
-                  onClick={() => void applyDecision("approved_raw")}
+                  onClick={() => void applyDecision("approved")}
                 >
                   Aprobar (A)
                 </button>
+                {selected.deleted_at ? (
+                  <button
+                    type="button"
+                    className="btn-neutral"
+                    disabled={saving}
+                    onClick={() => void handleRestore()}
+                  >
+                    Restaurar
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-danger"
+                    disabled={saving}
+                    onClick={() => void handleSoftDelete()}
+                  >
+                    Papelera
+                  </button>
+                )}
               </div>
               <p className="small-copy mt-3">
                 Atajos: Espacio = reproducir/pausar · A = aprobar · R = rechazar · J/K = siguiente/anterior

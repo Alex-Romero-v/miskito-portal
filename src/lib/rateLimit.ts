@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { lt, eq, sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { rateLimits } from "./schema";
-import { getEnv } from "./env";
+import { getAuthEnv } from "./env";
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -11,7 +11,7 @@ export interface RateLimitResult {
 }
 
 export function hashRateLimitKey(raw: string, salt?: string): string {
-  const secret = salt ?? getEnv().RATE_LIMIT_SALT;
+  const secret = salt ?? getAuthEnv().RATE_LIMIT_SALT;
   return crypto.createHmac("sha256", secret).update(raw).digest("hex");
 }
 
@@ -33,7 +33,9 @@ export async function checkRateLimit(params: {
   const db = getDb();
   const key = hashRateLimitKey(`${params.scope}:${params.identifier}`);
   const now = new Date();
-  const expiryCutoff = new Date(now.getTime() - Math.max(params.windowMs, 10 * 60_000));
+  const expiryCutoff = new Date(
+    now.getTime() - Math.max(params.windowMs, 10 * 60_000)
+  );
 
   // Limpieza oportunista de ventanas expiradas (> 10 min)
   await db.delete(rateLimits).where(lt(rateLimits.windowStart, expiryCutoff));
@@ -62,7 +64,10 @@ export async function checkRateLimit(params: {
 
   if (row.count >= params.limit) {
     const elapsed = now.getTime() - row.windowStart.getTime();
-    const retryAfterSec = Math.max(1, Math.ceil((params.windowMs - elapsed) / 1000));
+    const retryAfterSec = Math.max(
+      1,
+      Math.ceil((params.windowMs - elapsed) / 1000)
+    );
     return { allowed: false, remaining: 0, retryAfterSec };
   }
 

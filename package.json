@@ -1,7 +1,13 @@
 {
   "name": "collector-web",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
+  "browserslist": [
+    "Chrome >= 80",
+    "ChromeAndroid >= 80",
+    "Safari >= 14",
+    "iOS >= 14"
+  ],
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -14,7 +20,8 @@
     "db:migrate": "drizzle-kit migrate",
     "seed:admin": "tsx tools/seed-admin.ts",
     "seed:prompts": "tsx tools/seed-prompts.ts",
-    "purge:dry-run": "tsx tools/purge-dry-run.ts"
+    "purge:dry-run": "tsx tools/purge-dry-run.ts",
+    "export:cli": "node tools/download-all.mjs"
   },
   "dependencies": {
     "@neondatabase/serverless": "^0.10.4",

@@ -1,12 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, asc, eq, isNotNull } from "drizzle-orm";
+import { and, asc, eq, gte, isNotNull, isNull, lte } from "drizzle-orm";
 import { zipSync } from "fflate";
 import { getDb } from "@/lib/db";
-import { auditLog, contributors, prompts, recordings } from "@/lib/schema";
+import {
+  auditLog,
+  contributors,
+  prompts,
+  RECORDING_STATUSES,
+  recordings,
+  type StorageProvider,
+} from "@/lib/schema";
 import { getAdminSession } from "@/lib/auth";
+import { buildCsv } from "@/lib/csv";
 import { getObjectBytes, mimeToExtension } from "@/lib/storage";
 
-const MAX_ZIP_ITEMS = 50;
+// Tope seguro para evitar timeout de 10 s en Vercel Hobby; lotes mayores usan ZIP en navegador
+const MAX_SERVER_ZIP_ITEMS = 25;
 
 export async function GET(req: NextRequest) {
   const session = await getAdminSession();
@@ -17,23 +26,52 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const unitId = req.nextUrl.searchParams.get("unit_id")?.trim();
-  const conditions = [
-    eq(recordings.status, "approved_raw"),
-    isNotNull(recordings.rawMiKey),
-  ];
+  const sp = req.nextUrl.searchParams;
+  const statusParam = sp.get("status")?.trim() ?? "approved";
+  const unitId = sp.get("unit_id")?.trim();
+  const contributorCode = sp.get("contributor")?.trim();
+  const fromStr = sp.get("from")?.trim();
+  const toStr = sp.get("to")?.trim();
+
+  const conditions = [isNull(recordings.deletedAt), isNotNull(recordings.rawMiKey)];
+  if (
+    statusParam &&
+    statusParam !== "all" &&
+    (RECORDING_STATUSES as readonly string[]).includes(statusParam)
+  ) {
+    conditions.push(eq(recordings.status, statusParam));
+  }
   if (unitId) conditions.push(eq(prompts.unitId, unitId));
+  if (contributorCode) conditions.push(eq(contributors.anonCode, contributorCode));
+  if (fromStr) {
+    const d = new Date(fromStr);
+    if (!Number.isNaN(d.getTime())) conditions.push(gte(recordings.createdAt, d));
+  }
+  if (toStr) {
+    const d = new Date(toStr);
+    if (!Number.isNaN(d.getTime())) conditions.push(lte(recordings.createdAt, d));
+  }
 
   const db = getDb();
   const rows = await db
     .select({
       id: recordings.id,
+      client_uuid: recordings.clientUuid,
       prompt_id: recordings.promptId,
+      unit_id: prompts.unitId,
       text_es: recordings.textEs,
       text_mi: recordings.textMi,
       raw_mi_key: recordings.rawMiKey,
+      raw_mi_url: recordings.rawMiUrl,
       raw_mi_mime: recordings.rawMiMime,
+      raw_mi_bytes: recordings.rawMiBytes,
       raw_mi_ms: recordings.rawMiMs,
+      raw_mi_sha256: recordings.rawMiSha256,
+      sha256_verified: recordings.sha256Verified,
+      storage_provider: recordings.storageProvider,
+      status: recordings.status,
+      review_notes: recordings.reviewNotes,
+      created_at: recordings.createdAt,
       anon_code: contributors.anonCode,
     })
     .from(recordings)
@@ -41,36 +79,71 @@ export async function GET(req: NextRequest) {
     .leftJoin(prompts, eq(recordings.promptId, prompts.id))
     .where(and(...conditions))
     .orderBy(asc(recordings.createdAt))
-    .limit(MAX_ZIP_ITEMS + 1);
+    .limit(MAX_SERVER_ZIP_ITEMS + 1);
 
-  if (rows.length > MAX_ZIP_ITEMS) {
+  if (rows.length > MAX_SERVER_ZIP_ITEMS) {
     return NextResponse.json(
-      { error: "too_many_items_use_manifest", limit: MAX_ZIP_ITEMS },
+      { error: "too_many_items_use_browser_zip", limit: MAX_SERVER_ZIP_ITEMS },
       { status: 400, headers: { "Cache-Control": "no-store" } }
     );
   }
 
   const files: Record<string, Uint8Array> = {};
-  const metadata: unknown[] = [];
+  const metadata: Array<Record<string, unknown>> = [];
 
   for (const r of rows) {
     if (!r.raw_mi_key) continue;
     const ext = mimeToExtension(r.raw_mi_mime ?? "audio/webm");
     const filename = `${r.prompt_id ?? "libre"}_${r.anon_code}_${r.id.slice(0, 8)}.${ext}`;
-    files[`audio/${filename}`] = await getObjectBytes(r.raw_mi_key);
+    files[`audio/${filename}`] = await getObjectBytes(r.raw_mi_key, {
+      provider: r.storage_provider as StorageProvider,
+      blobUrl: r.raw_mi_url,
+    });
     metadata.push({
       file: `audio/${filename}`,
       id: r.id,
+      client_uuid: r.client_uuid,
+      status: r.status,
       prompt_id: r.prompt_id,
+      unit_id: r.unit_id,
       anon_code: r.anon_code,
       text_es: r.text_es,
       text_mi: r.text_mi,
+      raw_mi_mime: r.raw_mi_mime,
+      raw_mi_bytes: r.raw_mi_bytes,
       raw_mi_ms: r.raw_mi_ms,
+      raw_mi_sha256: r.raw_mi_sha256,
+      sha256_verified: r.sha256_verified,
+      review_notes: r.review_notes,
+      created_at: r.created_at.toISOString(),
     });
   }
 
   files["metadata.json"] = new TextEncoder().encode(
     JSON.stringify(metadata, null, 2)
+  );
+  files["metadata.csv"] = new TextEncoder().encode(
+    buildCsv(
+      [
+        "file",
+        "id",
+        "client_uuid",
+        "status",
+        "prompt_id",
+        "unit_id",
+        "anon_code",
+        "text_es",
+        "text_mi",
+        "raw_mi_mime",
+        "raw_mi_bytes",
+        "raw_mi_ms",
+        "raw_mi_sha256",
+        "sha256_verified",
+        "review_notes",
+        "created_at",
+      ],
+      metadata
+    )
   );
 
   const zipped = zipSync(files, { level: 0 });
@@ -78,14 +151,14 @@ export async function GET(req: NextRequest) {
   await db.insert(auditLog).values({
     adminId: session.adminId,
     action: "export",
-    detail: { format: "zip", count: rows.length, unit_id: unitId ?? null },
+    detail: { format: "zip_server", count: rows.length, status: statusParam },
   });
 
   return new NextResponse(Buffer.from(zipped), {
     status: 200,
     headers: {
       "Content-Type": "application/zip",
-      "Content-Disposition": 'attachment; filename="voz_miskito_aprobados.zip"',
+      "Content-Disposition": 'attachment; filename="voz_miskito_lote.zip"',
       "Cache-Control": "no-store",
     },
   });

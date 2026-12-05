@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { and, count, eq, isNotNull, sql } from "drizzle-orm";
+import { and, count, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { getAdminSession } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { prompts, recordings } from "@/lib/schema";
@@ -16,7 +16,7 @@ export default async function AdminDashboardPage() {
   const db = getDb();
   const [
     coveredPromptsRows,
-    pendingRows,
+    verifiedRows,
     approvedRows,
     purgeReadyRows,
     unitStats,
@@ -24,26 +24,29 @@ export default async function AdminDashboardPage() {
     db
       .select({ value: sql<number>`count(distinct ${recordings.promptId})::int` })
       .from(recordings)
-      .where(isNotNull(recordings.promptId)),
+      .where(and(isNotNull(recordings.promptId), isNull(recordings.deletedAt))),
     db
       .select({ value: count() })
       .from(recordings)
-      .where(eq(recordings.status, "pending")),
+      .where(and(eq(recordings.status, "verified"), isNull(recordings.deletedAt))),
     db
       .select({ value: count() })
       .from(recordings)
-      .where(eq(recordings.status, "approved_raw")),
+      .where(and(eq(recordings.status, "approved"), isNull(recordings.deletedAt))),
     db
       .select({ value: count() })
       .from(recordings)
       .where(
-        and(eq(recordings.status, "anonymized"), isNotNull(recordings.rawMiKey))
+        and(
+          or(eq(recordings.status, "anonymized"), isNotNull(recordings.deletedAt)),
+          isNotNull(recordings.rawMiKey)
+        )
       ),
     db
       .select({
         unit_id: prompts.unitId,
         total_prompts: sql<number>`count(distinct ${prompts.id})::int`,
-        recorded_prompts: sql<number>`count(distinct ${recordings.promptId})::int`,
+        recorded_prompts: sql<number>`count(distinct ${recordings.promptId}) filter (where ${recordings.deletedAt} is null)::int`,
       })
       .from(prompts)
       .leftJoin(recordings, eq(recordings.promptId, prompts.id))
@@ -52,7 +55,7 @@ export default async function AdminDashboardPage() {
   ]);
 
   const coveredPrompts = coveredPromptsRows[0]?.value ?? 0;
-  const pendingCount = pendingRows[0]?.value ?? 0;
+  const verifiedCount = verifiedRows[0]?.value ?? 0;
   const approvedCount = approvedRows[0]?.value ?? 0;
   const purgeReadyCount = purgeReadyRows[0]?.value ?? 0;
 
@@ -60,15 +63,15 @@ export default async function AdminDashboardPage() {
     {
       label: "Frases cubiertas",
       value: Number(coveredPrompts),
-      href: "/admin/revisar?status=approved_raw",
+      href: "/admin/revisar?status=approved",
     },
     {
-      label: "Pendientes de revisión",
-      value: Number(pendingCount),
-      href: "/admin/revisar?status=pending",
+      label: "Verificadas por revisar",
+      value: Number(verifiedCount),
+      href: "/admin/revisar?status=verified",
     },
     {
-      label: "Aprobadas para anonimización",
+      label: "Aprobadas para exportar",
       value: Number(approvedCount),
       href: "/admin/exportar",
     },
@@ -94,7 +97,7 @@ export default async function AdminDashboardPage() {
       </div>
 
       <p className="lead mt-6">
-        Los audios originales solo se conservan hasta que se anonimizan.
+        Los audios originales se verifican con SHA-256 y solo se purgan físicamente tras anonimizar o confirmar «ELIMINAR».
       </p>
 
       <div className="card mt-6">
