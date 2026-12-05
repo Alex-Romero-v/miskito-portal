@@ -1182,3 +1182,29 @@ button:disabled {
     width: 100%;
   }
 }
+
+/* ===== v4: edición en línea de frases en admin ===== */
+.mini-row-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.mini-row-actions .link-btn {
+  min-height: 36px;
+  padding: 4px 6px;
+}
+
+.mini-row-editing {
+  opacity: 1;
+  display: block;
+}
+
+.prompt-edit-form {
+  width: 100%;
+  background: var(--c-bg-alt);
+  border-radius: 18px;
+  padding: var(--s-4);
+}

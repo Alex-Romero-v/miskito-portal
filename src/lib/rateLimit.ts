@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { lt, eq, sql } from "drizzle-orm";
+import { lt, sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { rateLimits } from "./schema";
 import { getAuthEnv } from "./env";
@@ -33,6 +33,7 @@ export async function checkRateLimit(params: {
   const db = getDb();
   const key = hashRateLimitKey(`${params.scope}:${params.identifier}`);
   const now = new Date();
+  const windowStartCutoff = new Date(now.getTime() - params.windowMs);
   const expiryCutoff = new Date(
     now.getTime() - Math.max(params.windowMs, 10 * 60_000)
   );
@@ -40,47 +41,44 @@ export async function checkRateLimit(params: {
   // Limpieza oportunista de ventanas expiradas (> 10 min)
   await db.delete(rateLimits).where(lt(rateLimits.windowStart, expiryCutoff));
 
-  const existing = await db
-    .select()
-    .from(rateLimits)
-    .where(eq(rateLimits.key, key))
-    .limit(1);
+  // Operación atómica (evita condición de carrera TOCTOU bajo ráfagas concurrentes):
+  // si la ventana expiró, reinicia count = 1 y window_start = now; si sigue vigente, incrementa.
+  const rows = await db
+    .insert(rateLimits)
+    .values({ key, windowStart: now, count: 1 })
+    .onConflictDoUpdate({
+      target: rateLimits.key,
+      set: {
+        windowStart: sql`CASE WHEN ${rateLimits.windowStart} <= ${windowStartCutoff} THEN ${now} ELSE ${rateLimits.windowStart} END`,
+        count: sql`CASE WHEN ${rateLimits.windowStart} <= ${windowStartCutoff} THEN 1 ELSE ${rateLimits.count} + 1 END`,
+      },
+    })
+    .returning({
+      count: rateLimits.count,
+      windowStart: rateLimits.windowStart,
+    });
 
-  const row = existing[0];
-  if (!row || now.getTime() - row.windowStart.getTime() >= params.windowMs) {
-    await db
-      .insert(rateLimits)
-      .values({ key, windowStart: now, count: 1 })
-      .onConflictDoUpdate({
-        target: rateLimits.key,
-        set: { windowStart: now, count: 1 },
-      });
+  const row = rows[0];
+  const currentCount = Number(row?.count ?? 1);
+  const rowWindowStart =
+    row?.windowStart instanceof Date ? row.windowStart : now;
+  const elapsed = Math.max(0, now.getTime() - rowWindowStart.getTime());
+  const retryAfterSec = Math.max(
+    1,
+    Math.ceil((params.windowMs - elapsed) / 1000)
+  );
+
+  if (currentCount > params.limit) {
     return {
-      allowed: true,
-      remaining: Math.max(0, params.limit - 1),
-      retryAfterSec: Math.ceil(params.windowMs / 1000),
+      allowed: false,
+      remaining: 0,
+      retryAfterSec,
     };
   }
 
-  if (row.count >= params.limit) {
-    const elapsed = now.getTime() - row.windowStart.getTime();
-    const retryAfterSec = Math.max(
-      1,
-      Math.ceil((params.windowMs - elapsed) / 1000)
-    );
-    return { allowed: false, remaining: 0, retryAfterSec };
-  }
-
-  await db
-    .update(rateLimits)
-    .set({ count: sql`${rateLimits.count} + 1` })
-    .where(eq(rateLimits.key, key));
-
   return {
     allowed: true,
-    remaining: Math.max(0, params.limit - (row.count + 1)),
-    retryAfterSec: Math.ceil(
-      (params.windowMs - (now.getTime() - row.windowStart.getTime())) / 1000
-    ),
+    remaining: Math.max(0, params.limit - currentCount),
+    retryAfterSec,
   };
 }

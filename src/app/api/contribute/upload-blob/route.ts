@@ -6,7 +6,9 @@ import {
   putVercelBlobObject,
   verifyBlobUploadSignature,
 } from "@/lib/storage";
-import { MAX_AUDIO_BYTES, normalizeAudioMime } from "@/lib/validate";
+import { MAX_AUDIO_BYTES, normalizeAudioMime, UUID_REGEX } from "@/lib/validate";
+
+const TERMINAL_STATUSES = new Set(["verified", "approved", "anonymized", "rejected"]);
 
 /**
  * Endpoint firmado para subir audios <= 750 KB a Vercel Blob cuando
@@ -61,6 +63,34 @@ export async function PUT(req: NextRequest) {
     );
   }
 
+  // Rechazar temprano si Content-Length declarado excede el límite
+  const declaredLenHeader = req.headers.get("content-length");
+  if (declaredLenHeader) {
+    const declaredLen = Number.parseInt(declaredLenHeader, 10);
+    if (Number.isFinite(declaredLen) && declaredLen > MAX_AUDIO_BYTES) {
+      return NextResponse.json(
+        { error: "payload_too_large" },
+        { status: 413, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+  }
+
+  // Evitar sobrescribir grabaciones ya verificadas/aprobadas por reenvío de URL firmada
+  if (UUID_REGEX.test(cid)) {
+    const db = getDb();
+    const existing = await db
+      .select({ status: recordings.status })
+      .from(recordings)
+      .where(eq(recordings.clientUuid, cid))
+      .limit(1);
+    if (existing[0] && TERMINAL_STATUSES.has(existing[0].status)) {
+      return NextResponse.json(
+        { error: "already_confirmed" },
+        { status: 409, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+  }
+
   const bytes = new Uint8Array(await req.arrayBuffer());
   if (bytes.byteLength !== expectedLen || bytes.byteLength > MAX_AUDIO_BYTES) {
     return NextResponse.json(
@@ -75,7 +105,7 @@ export async function PUT(req: NextRequest) {
     contentType: normalizedMime,
   });
 
-  if (/^[0-9a-f-]{36}$/i.test(cid)) {
+  if (UUID_REGEX.test(cid)) {
     const db = getDb();
     await db
       .update(recordings)

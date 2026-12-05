@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { count, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import { getDb } from "@/lib/db";
 import { contributors, inviteLinks } from "@/lib/schema";
 import { constantTimeEqual } from "@/lib/auth";
 import { checkRateLimit, extractClientIp } from "@/lib/rateLimit";
-import { generateAnonCode, registerSchema } from "@/lib/validate";
+import { generateAnonCode, registerSchema, UUID_REGEX } from "@/lib/validate";
 
 export async function POST(req: NextRequest) {
   let body: unknown;
@@ -65,6 +65,34 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // Idempotencia opcional mediante x-client-uuid restringida al mismo enlace de invitación
+  const clientUuid = req.headers.get("x-client-uuid")?.trim();
+  const validClientUuid =
+    clientUuid && UUID_REGEX.test(clientUuid) ? clientUuid : undefined;
+
+  if (validClientUuid) {
+    const existing = await db
+      .select({
+        id: contributors.id,
+        anonCode: contributors.anonCode,
+        inviteLinkId: contributors.inviteLinkId,
+      })
+      .from(contributors)
+      .where(
+        and(
+          eq(contributors.id, validClientUuid),
+          eq(contributors.inviteLinkId, link.id)
+        )
+      )
+      .limit(1);
+    if (existing[0]) {
+      return NextResponse.json(
+        { contributor_id: existing[0].id, anon_code: existing[0].anonCode },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+    }
+  }
+
   if (link.maxContributors !== null) {
     const countRows = await db
       .select({ value: count() })
@@ -75,27 +103,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: "link_quota_reached" },
         { status: 403, headers: { "Cache-Control": "no-store" } }
-      );
-    }
-  }
-
-  // Idempotencia opcional mediante x-client-uuid como id del contributor
-  const clientUuid = req.headers.get("x-client-uuid")?.trim();
-  const validClientUuid =
-    clientUuid && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientUuid)
-      ? clientUuid
-      : undefined;
-
-  if (validClientUuid) {
-    const existing = await db
-      .select({ id: contributors.id, anonCode: contributors.anonCode })
-      .from(contributors)
-      .where(eq(contributors.id, validClientUuid))
-      .limit(1);
-    if (existing[0]) {
-      return NextResponse.json(
-        { contributor_id: existing[0].id, anon_code: existing[0].anonCode },
-        { headers: { "Cache-Control": "no-store" } }
       );
     }
   }

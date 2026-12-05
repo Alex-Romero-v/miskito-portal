@@ -1,4 +1,4 @@
-const CACHE_NAME = "vm-shell-v1";
+const CACHE_NAME = "vm-shell-v2";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
@@ -16,12 +16,19 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
+function offlineFallbackResponse() {
+  return new Response("Sin conexión. Vuelve a intentarlo cuando tengas señal.", {
+    status: 503,
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+  });
+}
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
 
   const url = new URL(req.url);
-  // Nunca cachear API, admin ni dominios externos (como R2)
+  // Nunca cachear API, admin ni dominios externos (como R2 o Vercel Blob)
   if (
     url.origin !== self.location.origin ||
     url.pathname.startsWith("/api/") ||
@@ -30,9 +37,30 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Solo cachear la cáscara de /grabar/*, estáticos de _next y recursos locales
+  // Para /grabar/*: Network-First con respaldo en caché para reflejar enlaces
+  // revocados o frases editadas cuando hay señal, y limpiar caché si devuelve 404/410.
+  if (url.pathname.startsWith("/grabar/")) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        try {
+          const res = await fetch(req);
+          if (res && res.ok && res.type === "basic") {
+            cache.put(req, res.clone());
+          } else if (res && (res.status === 404 || res.status === 410)) {
+            await cache.delete(req);
+          }
+          return res;
+        } catch {
+          const cached = await cache.match(req);
+          return cached || offlineFallbackResponse();
+        }
+      })
+    );
+    return;
+  }
+
+  // Solo cachear estáticos de _next y recursos locales (Cache-First con revalidación)
   const shouldCache =
-    url.pathname.startsWith("/grabar/") ||
     url.pathname.startsWith("/_next/static/") ||
     url.pathname === "/icon.svg" ||
     url.pathname === "/manifest.webmanifest";
@@ -49,7 +77,7 @@ self.addEventListener("fetch", (event) => {
           }
           return res;
         })
-        .catch(() => cached);
+        .catch(() => cached || offlineFallbackResponse());
 
       return cached || networkPromise;
     })

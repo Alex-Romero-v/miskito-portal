@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
 interface PurgeCandidate {
@@ -19,30 +19,51 @@ export default function PrivacyClient({ items }: { items: PurgeCandidate[] }) {
   const [running, setRunning] = useState(false);
   const [dryRunInfo, setDryRunInfo] = useState<string | null>(null);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [failedIds, setFailedIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!dialogOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !running) {
+        setDialogOpen(false);
+        setConfirmText("");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [dialogOpen, running]);
 
   const handleDryRun = async () => {
     setDryRunInfo(null);
-    const res = await fetch("/api/admin/recordings/purge-raw?dry_run=1", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {
-        eligible_count: number;
-        total_bytes: number;
-      };
-      const mb = (data.total_bytes / (1024 * 1024)).toFixed(2);
-      setDryRunInfo(
-        `Simulacro: se eliminarían ${data.eligible_count} archivos crudos (${mb} MB).`
-      );
+    setErrorMsg(null);
+    try {
+      const res = await fetch("/api/admin/recordings/purge-raw?dry_run=1", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          eligible_count: number;
+          total_bytes: number;
+        };
+        const mb = (data.total_bytes / (1024 * 1024)).toFixed(2);
+        setDryRunInfo(
+          `Simulacro: se eliminarían ${data.eligible_count} archivos crudos (${mb} MB).`
+        );
+      } else {
+        setErrorMsg("No se pudo ejecutar el simulacro.");
+      }
+    } catch {
+      setErrorMsg("Error de red al ejecutar el simulacro.");
     }
   };
 
   const executePurge = async (subsetIds?: string[]) => {
     setRunning(true);
     setResultMsg(null);
+    setErrorMsg(null);
     try {
       const res = await fetch("/api/admin/recordings/purge-raw", {
         method: "POST",
@@ -68,8 +89,10 @@ export default function PrivacyClient({ items }: { items: PurgeCandidate[] }) {
         setConfirmText("");
         router.refresh();
       } else {
-        setResultMsg("No se pudo ejecutar la purga.");
+        setErrorMsg("No se pudo ejecutar la purga.");
       }
+    } catch {
+      setErrorMsg("Error de red al ejecutar la purga.");
     } finally {
       setRunning(false);
     }
@@ -111,6 +134,11 @@ export default function PrivacyClient({ items }: { items: PurgeCandidate[] }) {
       {resultMsg && (
         <p className="text-ok small-copy mt-3" role="status">
           {resultMsg}
+        </p>
+      )}
+      {errorMsg && (
+        <p className="text-danger small-copy mt-3" role="alert">
+          {errorMsg}
         </p>
       )}
       {failedIds.length > 0 && (

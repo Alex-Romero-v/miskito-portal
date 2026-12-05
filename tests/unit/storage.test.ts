@@ -2,7 +2,9 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { detectStorageProvider } from "@/lib/env";
 import {
   buildRawKey,
+  isTrustedVercelBlobUrl,
   mimeToExtension,
+  sanitizeFilenameSegment,
   signBlobUploadParams,
   verifyBlobUploadSignature,
 } from "@/lib/storage";
@@ -68,5 +70,26 @@ describe("storage dual (R2 / Vercel Blob)", () => {
     );
     expect(key).toBe("raw_mi/2026/12/22222222-2222-4222-8222-222222222222.wav");
     expect(mimeToExtension("audio/webm;codecs=opus")).toBe("webm");
+    expect(mimeToExtension("audio/wave")).toBe("wav");
+  });
+
+  it("valida dominios confiables de Vercel Blob y sanea nombres de archivo", () => {
+    expect(
+      isTrustedVercelBlobUrl("https://abc.public.blob.vercel-storage.com/raw_mi/a.webm")
+    ).toBe(true);
+    expect(
+      isTrustedVercelBlobUrl("https://blob.vercel-storage.com/raw_mi/a.webm")
+    ).toBe(true);
+    expect(
+      isTrustedVercelBlobUrl("http://abc.blob.vercel-storage.com/raw_mi/a.webm")
+    ).toBe(false);
+    expect(
+      isTrustedVercelBlobUrl("https://blob.vercel-storage.com.evil.example/a.webm")
+    ).toBe(false);
+    expect(isTrustedVercelBlobUrl("https://attacker.example/steal")).toBe(false);
+
+    expect(sanitizeFilenameSegment("../../etc/passwd", "libre")).toBe("etc_passwd");
+    expect(sanitizeFilenameSegment("u01_001", "libre")).toBe("u01_001");
+    expect(sanitizeFilenameSegment("///", "libre")).toBe("libre");
   });
 });

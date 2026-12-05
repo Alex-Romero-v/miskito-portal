@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, asc, eq, notInArray } from "drizzle-orm";
+import { and, asc, eq, isNull, notInArray } from "drizzle-orm";
 import { getDb } from "@/lib/db";
-import { inviteLinks, prompts, recordings } from "@/lib/schema";
+import { contributors, inviteLinks, prompts, recordings } from "@/lib/schema";
 import { constantTimeEqual } from "@/lib/auth";
-import { MAX_AUDIO_BYTES, MAX_AUDIO_MS } from "@/lib/validate";
+import { MAX_AUDIO_BYTES, MAX_AUDIO_MS, UUID_REGEX } from "@/lib/validate";
 
 export async function GET(req: NextRequest) {
   const token = req.nextUrl.searchParams.get("token")?.trim() ?? "";
@@ -37,14 +37,32 @@ export async function GET(req: NextRequest) {
   }
 
   let excludedPromptIds: string[] = [];
-  if (/^[0-9a-f-]{36}$/i.test(contributorId)) {
-    const done = await db
-      .select({ promptId: recordings.promptId })
-      .from(recordings)
-      .where(eq(recordings.contributorId, contributorId));
-    excludedPromptIds = done
-      .map((r) => r.promptId)
-      .filter((id): id is string => Boolean(id));
+  if (UUID_REGEX.test(contributorId)) {
+    const contrib = await db
+      .select({ id: contributors.id })
+      .from(contributors)
+      .where(
+        and(
+          eq(contributors.id, contributorId),
+          eq(contributors.inviteLinkId, link.id)
+        )
+      )
+      .limit(1);
+
+    if (contrib[0]) {
+      const done = await db
+        .select({ promptId: recordings.promptId })
+        .from(recordings)
+        .where(
+          and(
+            eq(recordings.contributorId, contributorId),
+            isNull(recordings.deletedAt)
+          )
+        );
+      excludedPromptIds = done
+        .map((r) => r.promptId)
+        .filter((id): id is string => Boolean(id));
+    }
   }
 
   const queue = await db

@@ -1,3 +1,75 @@
+# CAMBIOS — Portal Voz Miskito v4
+
+Fecha: 2026-12-05 · Base: v3 (sin cambios visuales ni de navegación).
+
+## 1. Revisión exhaustiva del código (hallazgos y arreglos)
+
+### Seguridad
+- **SSRF y posible filtración de `BLOB_READ_WRITE_TOKEN` vía `raw_mi_url`** (`src/lib/storage.ts`, `src/app/api/contribute/confirm/route.ts`): `confirm` priorizaba `raw_mi_url` enviada por el cliente y `headObject`/`getObjectBytes` le enviaban el header `Authorization: Bearer`. **Arreglo**: se agregó `isTrustedVercelBlobUrl()` (solo `https://` en `blob.vercel-storage.com` o `*.blob.vercel-storage.com`) en todas las operaciones de Vercel Blob, y `confirm` ahora prioriza siempre `existing.rawMiUrl` registrada por el servidor en `upload-blob`, rechazando con `400 invalid_blob_url` cualquier URL fuera de ese dominio.
+- **IDOR por `client_uuid` y suplantación de `raw_mi_key`** (`src/app/api/contribute/upload-url/route.ts`, `confirm/route.ts`, `register/route.ts`, `session/route.ts`, `upload-blob/route.ts`):
+  - `upload-url` y `confirm` no verificaban que un registro existente con el mismo `client_uuid` perteneciera al mismo `contributor_id`; ahora devuelven `403 client_uuid_conflict` si pertenece a otro colaborador.
+  - `confirm` no validaba que `raw_mi_key` correspondiera a `client_uuid` ni exigía `consent_given = true` ni tenía rate limit; se añadieron las tres protecciones (`40 req / 10 min`).
+  - `register` aceptaba `x-client-uuid` de otro enlace de invitación; ahora exige coincidencia con `invite_link_id`.
+  - `session` ahora comprueba que `contributor_id` pertenezca al enlace y excluye grabaciones en papelera (`deleted_at IS NULL`) al calcular `done_prompt_ids`.
+  - `upload-blob` ahora rechaza payloads mayores a `MAX_AUDIO_BYTES` antes de leer el cuerpo (`413`) y bloquea la sobrescritura (`409 already_confirmed`) de grabaciones ya en estado terminal (`verified`, `approved`, `anonymized`, `rejected`).
+- **Defensa adicional contra CSRF en el panel admin** (`src/middleware.ts`): las peticiones mutadoras (`POST`/`PATCH`/`PUT`/`DELETE`) hacia `/api/admin/*` ahora rechazan con `403 csrf_rejected` si `Sec-Fetch-Site: cross-site` o si el header `Origin` difiere del origen actual (sin afectar clientes CLI sin `Origin` como `tools/download-all.mjs`).
+- **Prevención de Zip Slip / Path Traversal en exportaciones** (`src/lib/storage.ts`, `src/app/api/admin/export/manifest/route.ts`, `export/zip/route.ts`, `tools/download-all.mjs`): se creó `sanitizeFilenameSegment()` para sanear `prompt_id` y `anon_code` al armar rutas dentro del ZIP y manifiestos, y se aplicó `path.basename()` en `tools/download-all.mjs`.
+- **Generación criptográfica de código anónimo** (`src/lib/validate.ts`): `generateAnonCode()` ahora usa `crypto.getRandomValues` en lugar de `Math.random()`.
+
+### Condiciones de carrera, lógica y validación
+- **Condición de carrera TOCTOU en el limitador de tasa** (`src/lib/rateLimit.ts`): `checkRateLimit` hacía `SELECT` seguido de `UPDATE`. **Arreglo**: se reemplazó por una operación atómica `INSERT ... ON CONFLICT DO UPDATE ... RETURNING` con `CASE WHEN` sobre `window_start`.
+- **Discrepancia de límite de longitud entre frases (300) y grabaciones (200)** (`src/lib/validate.ts`): una frase de 201–300 caracteres importada o editada fallaba con `400` al grabarse. **Arreglo**: se unificó el límite de `text_es` y `text_mi` a `300` caracteres en `uploadUrlSchema` y `confirmRecordingSchema`. También se añadió `audio/wave` a `mimeToExtension()` en `src/lib/storage.ts`.
+- **Filtro de fecha límite superior `to` excluyente** (`src/lib/validate.ts`, `recordings/route.ts`, `export/manifest/route.ts`, `export/zip/route.ts`): una fecha `YYYY-MM-DD` se interpretaba como `00:00:00Z` y dejaba fuera todo ese día. **Arreglo**: helper `parseEndDateParam()` que ajusta `YYYY-MM-DD` a `23:59:59.999Z`.
+- **Comodines LIKE sin escapar, BOM UTF-8 en CSV y UUIDs en `purge-raw`**:
+  - `recordings/route.ts`: se escapan `%`, `_` y `\` en la búsqueda `ilike`.
+  - `prompts/import/route.ts` y `tools/seed-prompts.ts`: se elimina el BOM UTF-8 (`\uFEFF`) al inicio de archivos CSV exportados desde Excel/LibreOffice, se agregó un tope seguro de `5000` filas por importación y registro en `audit_log`.
+  - `recordings/purge-raw/route.ts`: se valida formato UUID en `ids` también durante `dry_run=1` para evitar errores `500` de Postgres.
+
+### Rendimiento móvil (360×740), modo sin conexión y accesibilidad
+- **Service Worker desactualizado con enlaces revocados o frases editadas** (`public/sw.js`): `/grabar/*` usaba cache-first y devolvía `undefined` si fallaban red y caché. **Arreglo**: se subió a `vm-shell-v2`, se cambió `/grabar/*` a **Network-First con respaldo en caché** (y borrado de caché si el servidor responde `404`/`410`), manteniendo Cache-First solo para `/_next/static/*`, y devolviendo una `Response` 503 limpia sin conexión.
+- **Concurrencia y bloqueos de red 2G/3G en la cola offline** (`src/lib/offlineQueue.ts`): se añadió un mutex (`withQueueLock`) para mutaciones sobre `META_QUEUE_KEY`, un lock de reentrada en `processQueueSerial()` (evita envíos duplicados ante eventos simultáneos `online` + toque manual) y timeouts con `AbortController` también en los pasos `upload-url` y `confirm`.
+- **Grabador móvil y doble envío** (`src/app/grabar/[token]/RecorderWorkspace.tsx`, `src/lib/wavRecorder.ts`):
+  - Guard contra doble toque en «Enviar» (`sendingRef` + botón deshabilitado mientras guarda).
+  - Separación de `useEffect` de desmontaje respecto al de `URL.revokeObjectURL(recordedUrl)`.
+  - Validación de tamaño mínimo (`>= 100` bytes) y MIME permitido en la subida alternativa de archivo (`handleFileFallback`).
+  - Captura de rechazos de `audio.play()`, `aria-label` en `role="progressbar"`, cierre con `Escape` y clic en el fondo de la hoja de estado.
+  - En `wavRecorder.ts`: `stop()` idempotente, reanudación de `AudioContext` suspendido y limpieza inmediata de `onaudioprocess` y buffers PCM.
+- **Panel admin — carreras y accesibilidad** (`ReviewClient.tsx`, `LinksClient.tsx`, `PrivacyClient.tsx`):
+  - `ReviewClient.tsx`: cancelación de peticiones `play` obsoletas con `AbortController` al navegar rápido con `J`/`K`, soporte de teclado (`ArrowLeft`/`ArrowRight`) en el control `role="slider"` del audio, captura de rechazos de `play()` y avisos de error visibles si falla guardar/borrar.
+  - `LinksClient.tsx`: bloqueo contra doble creación (`creating`) y confirmación `"Copiado ✓"` con respaldo también al copiar el enlace recién creado.
+  - `PrivacyClient.tsx`: cierre con `Escape` en el diálogo de purga y aviso de error si falla «Simular».
+
+## 2. Función nueva: editar, desactivar y eliminar vocabulario (`/admin/frases`)
+
+- **Interfaz en línea sin alterar el diseño v3** (`src/app/admin/frases/PromptsClient.tsx`, `src/app/globals.css`):
+  - Cada fila de la pestaña **Frases** cuenta con **Editar**, **Desactivar / Activar** y **Eliminar**.
+  - Al pulsar **Editar**, se abre el formulario en línea con **Miskito** (`text_mi`), **Español** (`text_es`), **Tema (`unit_id`)**, **Glosa literal**, **Nota gramatical** y **Guía fonética**, con **Guardar** y **Cancelar**, validación en cliente y servidor, y aviso de guardado (`role="status"`).
+  - Al desactivar o eliminar siempre se pide confirmación explícita. Si la frase **ya tiene grabaciones**, nunca se borra físicamente: la confirmación avisa y el servidor únicamente la desactiva (`is_active = false`). Si **no tiene grabaciones**, se elimina de la base de datos.
+  - Si se edita el texto en miskito o español de una frase que ya tiene grabaciones, se muestra un aviso preventivo, se conservan íntegras las grabaciones existentes y se guarda el texto anterior junto con la fecha del cambio.
+- **API protegida** (`src/app/api/admin/prompts/[id]/route.ts`, `src/lib/promptEdit.ts`):
+  - `PATCH /api/admin/prompts/[id]` y `DELETE /api/admin/prompts/[id]`, protegidos por el middleware `/api/admin/:path*` y `getAdminSession()`.
+  - Registra las acciones `prompt_update`, `prompt_deactivate` y `prompt_delete` en `audit_log`.
+- **Trazabilidad en la exportación** (`export/manifest/route.ts`, `export/zip/route.ts`, `ExportClient.tsx`, `tools/download-all.mjs`):
+  - Tanto JSON, CSV, ZIP (servidor y navegador) como el descargador CLI incluyen ahora: `prompt_text_version`, `prompt_current_text_version`, `prompt_text_matches_current`, `prompt_text_changed_at`, `prompt_previous_text_mi` y `prompt_previous_text_es`. Así cada audio indica con exactitud si corresponde al texto actual o a una versión previa de la frase.
+- **Pruebas nuevas**:
+  - Unitarias (Vitest): `tests/unit/promptEdit.test.ts` (validación, reglas de versionado, protección de borrado con grabaciones, metadatos de exportación) + ampliaciones en `tests/unit/storage.test.ts` y `tests/unit/validate.test.ts`.
+  - E2E (Playwright): nuevo caso en `tests/e2e/portal.spec.ts` (a 360×740) cubriendo protección 401 sin sesión, edición en línea de frase con grabaciones, verificación de versión anterior en `/api/admin/export/manifest`, desactivación segura al intentar eliminar una frase con grabaciones y eliminación real de una frase sin grabaciones, con soporte completo en `tests/e2e/mock-neon-r2.cjs`.
+
+## 3. Migración de base de datos (`0003_prompt_editing_and_revisions.sql`)
+
+- **Archivo**: `drizzle/0003_prompt_editing_and_revisions.sql` (registrada en `drizzle/meta/_journal.json`).
+- **100% aditiva y segura con los datos existentes** (usa `ADD COLUMN IF NOT EXISTS` y `CREATE TABLE IF NOT EXISTS`):
+  1. En `prompts`: agrega `text_version INT NOT NULL DEFAULT 1`, `previous_text_mi TEXT`, `previous_text_es TEXT`, `text_updated_at TIMESTAMPTZ` y el check `text_version >= 1`. Las frases ya existentes quedan automáticamente en versión `1`.
+  2. Crea la tabla `prompt_revisions` (`id`, `prompt_id`, `version`, `previous_text_mi`, `previous_text_es`, `new_text_mi`, `new_text_es`, `changed_by`, `changed_at`) con índice `(prompt_id, changed_at DESC)` para conservar historial completo de cada edición.
+  3. En `recordings`: agrega `prompt_text_version INT` (nullable). Las grabaciones previas quedan intactas; cuando se edita el texto de su frase, se rellena `prompt_text_version = 1` automáticamente y las grabaciones nuevas guardan la versión vigente.
+- **Aplicación antes de desplegar v4**:
+  ```bash
+  npm run db:migrate
+  ```
+  (o `pnpm db:migrate`).
+
+---
+
 # CAMBIOS — Portal Voz Miskito v3
 
 Fecha: 2026-12-04 · Base: commit `063dc36` (v2). Los cambios están **sin commit** en el árbol de trabajo.

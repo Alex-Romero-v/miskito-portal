@@ -64,6 +64,7 @@ export default function ReviewClient({
   const [items, setItems] = useState<RecordingRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
 
   // Estado del formulario de edición para el ítem seleccionado
@@ -87,6 +88,7 @@ export default function ReviewClient({
   const loadList = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
+    setActionError(null);
     try {
       const qs = new URLSearchParams();
       if (statusFilter) qs.set("status", statusFilter);
@@ -108,20 +110,6 @@ export default function ReviewClient({
     void loadList();
   }, [loadList]);
 
-  const fetchPlayUrl = useCallback(async (recordingId: string) => {
-    try {
-      const res = await fetch(`/api/admin/recordings/${recordingId}/play`);
-      if (!res.ok) {
-        setAudioUrl(null);
-        return;
-      }
-      const data = (await res.json()) as { url: string };
-      setAudioUrl(data.url);
-    } catch {
-      setAudioUrl(null);
-    }
-  }, []);
-
   useEffect(() => {
     if (!selected) {
       setAudioUrl(null);
@@ -132,22 +120,44 @@ export default function ReviewClient({
     setEditGloss(selected.literal_gloss ?? "");
     setEditGrammar(selected.grammar_note ?? "");
     setEditNotes(selected.review_notes ?? "");
+    setActionError(null);
     setProgress(0);
     setIsPlaying(false);
-    if (selected.raw_mi_key) {
-      void fetchPlayUrl(selected.id);
-    } else {
+    if (!selected.raw_mi_key) {
       setAudioUrl(null);
+      return;
     }
-  }, [fetchPlayUrl, selected]);
+
+    let active = true;
+    const controller = new AbortController();
+    setAudioUrl(null);
+    fetch(`/api/admin/recordings/${selected.id}/play`, {
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? (res.json() as Promise<{ url: string }>) : null))
+      .then((data) => {
+        if (!active) return;
+        setAudioUrl(data?.url ?? null);
+      })
+      .catch(() => {
+        if (active) setAudioUrl(null);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [selected]);
 
   const togglePlay = useCallback(() => {
     const el = audioRef.current;
     if (!el || !audioUrl) return;
     if (el.paused) {
       el.playbackRate = playbackRate;
-      void el.play();
-      setIsPlaying(true);
+      void el.play().then(
+        () => setIsPlaying(true),
+        () => setIsPlaying(false)
+      );
     } else {
       el.pause();
       setIsPlaying(false);
@@ -157,7 +167,12 @@ export default function ReviewClient({
   const applyDecision = useCallback(
     async (nextStatus: "approved" | "rejected") => {
       if (!selected || saving) return;
+      if (!editMi.trim() || !editEs.trim()) {
+        setActionError("Los textos en miskito y español no pueden quedar vacíos.");
+        return;
+      }
       setSaving(true);
+      setActionError(null);
       try {
         const res = await fetch(`/api/admin/recordings/${selected.id}`, {
           method: "PATCH",
@@ -173,7 +188,11 @@ export default function ReviewClient({
         });
         if (res.ok) {
           setItems((prev) => prev.filter((r) => r.id !== selected.id));
+        } else {
+          setActionError("No se pudo guardar la decisión. Intenta nuevamente.");
         }
+      } catch {
+        setActionError("Error de red al guardar la decisión.");
       } finally {
         setSaving(false);
       }
@@ -191,13 +210,18 @@ export default function ReviewClient({
       return;
     }
     setSaving(true);
+    setActionError(null);
     try {
       const res = await fetch(`/api/admin/recordings/${selected.id}`, {
         method: "DELETE",
       });
       if (res.ok) {
         await loadList();
+      } else {
+        setActionError("No se pudo mover la grabación a la papelera.");
       }
+    } catch {
+      setActionError("Error de red al mover a la papelera.");
     } finally {
       setSaving(false);
     }
@@ -206,6 +230,7 @@ export default function ReviewClient({
   const handleRestore = async () => {
     if (!selected || saving) return;
     setSaving(true);
+    setActionError(null);
     try {
       const res = await fetch(`/api/admin/recordings/${selected.id}`, {
         method: "PATCH",
@@ -214,7 +239,11 @@ export default function ReviewClient({
       });
       if (res.ok) {
         await loadList();
+      } else {
+        setActionError("No se pudo restaurar la grabación.");
       }
+    } catch {
+      setActionError("Error de red al restaurar la grabación.");
     } finally {
       setSaving(false);
     }
@@ -243,18 +272,33 @@ export default function ReviewClient({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [applyDecision, items.length, togglePlay]);
 
-  const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
+  const seekToRatio = (ratio: number) => {
     const el = audioRef.current;
     if (!el) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const clamped = Math.max(0, Math.min(1, ratio));
     const totalSec =
       Number.isFinite(el.duration) && el.duration > 0
         ? el.duration
         : (selected?.raw_mi_ms ?? 0) / 1000;
     if (totalSec > 0) {
-      el.currentTime = ratio * totalSec;
-      setProgress(ratio);
+      el.currentTime = clamped * totalSec;
+      setProgress(clamped);
+    }
+  };
+
+  const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    seekToRatio((e.clientX - rect.left) / rect.width);
+  };
+
+  const handleSeekKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      seekToRatio(progress + 0.1);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      seekToRatio(progress - 0.1);
     }
   };
 
@@ -390,6 +434,7 @@ export default function ReviewClient({
               <div
                 className="progress-track flex-1 seek-track"
                 onClick={handleSeek}
+                onKeyDown={handleSeekKeyDown}
                 role="slider"
                 aria-label="Posición del audio"
                 aria-valuemin={0}
@@ -431,6 +476,12 @@ export default function ReviewClient({
             onChange={(e) => setEditEs(e.target.value)}
           />
 
+          {actionError && (
+            <p className="text-danger small-copy mt-3" role="alert">
+              {actionError}
+            </p>
+          )}
+
           <div className="review-card-actions mt-4">
             <button
               type="button"
@@ -451,24 +502,24 @@ export default function ReviewClient({
           </div>
 
           {items.length > 1 && (
-          <div className="row-between mt-2">
-            <button
-              type="button"
-              className="link-btn"
-              disabled={safeIdx === 0}
-              onClick={() => setSelectedIdx(Math.max(0, safeIdx - 1))}
-            >
-              ‹ Anterior
-            </button>
-            <button
-              type="button"
-              className="link-btn"
-              disabled={safeIdx >= items.length - 1}
-              onClick={() => setSelectedIdx(Math.min(items.length - 1, safeIdx + 1))}
-            >
-              Siguiente ›
-            </button>
-          </div>
+            <div className="row-between mt-2">
+              <button
+                type="button"
+                className="link-btn"
+                disabled={safeIdx === 0}
+                onClick={() => setSelectedIdx(Math.max(0, safeIdx - 1))}
+              >
+                ‹ Anterior
+              </button>
+              <button
+                type="button"
+                className="link-btn"
+                disabled={safeIdx >= items.length - 1}
+                onClick={() => setSelectedIdx(Math.min(items.length - 1, safeIdx + 1))}
+              >
+                Siguiente ›
+              </button>
+            </div>
           )}
 
           <details className="fold mt-2">

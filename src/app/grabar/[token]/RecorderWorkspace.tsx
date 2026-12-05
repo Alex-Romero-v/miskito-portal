@@ -192,6 +192,8 @@ export default function RecorderWorkspace({
     "mediarecorder" | "wav_fallback" | "file_upload"
   >("mediarecorder");
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
+  const [isSending, setIsSending] = useState(false);
+  const sendingRef = useRef(false);
   const [statusLive, setStatusLive] = useState("");
 
   // Reproductor
@@ -463,9 +465,23 @@ export default function RecorderWorkspace({
         wavRecorderRef.current.cancel();
         wavRecorderRef.current = null;
       }
+    };
+  }, [cleanupRecordingResources]);
+
+  useEffect(() => {
+    return () => {
       if (recordedUrl) URL.revokeObjectURL(recordedUrl);
     };
-  }, [cleanupRecordingResources, recordedUrl]);
+  }, [recordedUrl]);
+
+  useEffect(() => {
+    if (!sheetOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSheetOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [sheetOpen]);
 
   const finalizeRecordedBlob = useCallback(
     async (
@@ -663,11 +679,20 @@ export default function RecorderWorkspace({
   const handleFileFallback = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size < 100) {
+      setWarningMsg("El archivo está vacío o dañado. Intenta con otro audio.");
+      return;
+    }
     if (file.size > maxBytes) {
       setWarningMsg("El archivo es demasiado grande (máximo 750 KB).");
       return;
     }
-    const baseMime = (file.type || "audio/webm").split(";")[0]!;
+    const baseMime = (file.type || "audio/webm").split(";")[0]!.trim().toLowerCase();
+    const allowed = ["audio/webm", "audio/mp4", "audio/x-m4a", "audio/ogg", "audio/mpeg", "audio/wav", "audio/x-wav", "audio/wave"];
+    if (!allowed.includes(baseMime)) {
+      setWarningMsg("Formato de audio no compatible. Usa WebM, M4A, OGG, MP3 o WAV.");
+      return;
+    }
     if (recordedUrl) URL.revokeObjectURL(recordedUrl);
     const url = URL.createObjectURL(file);
     const realMs = await readAudioFileDurationMs(url, maxMs);
@@ -684,8 +709,10 @@ export default function RecorderWorkspace({
     const audio = audioRef.current;
     if (!audio) return;
     if (audio.paused) {
-      void audio.play();
-      setIsPlaying(true);
+      void audio.play().then(
+        () => setIsPlaying(true),
+        () => setIsPlaying(false)
+      );
     } else {
       audio.pause();
       setIsPlaying(false);
@@ -748,7 +775,7 @@ export default function RecorderWorkspace({
   };
 
   const handleSend = async () => {
-    if (!identity || !recordedBlob) return;
+    if (!identity || !recordedBlob || sendingRef.current) return;
     if (recordedMs < 600) {
       setWarningMsg(STRINGS.recorder.tooShort);
       return;
@@ -764,6 +791,8 @@ export default function RecorderWorkspace({
       mode === "guided" ? (currentPrompt?.text_mi ?? "") : freeMi.trim();
     const promptId = mode === "guided" ? (currentPrompt?.id ?? null) : null;
 
+    sendingRef.current = true;
+    setIsSending(true);
     try {
       const { enqueueRecording, StorageQuotaError } = await import(
         "@/lib/offlineQueue"
@@ -795,6 +824,9 @@ export default function RecorderWorkspace({
     } catch {
       setWarningMsg(STRINGS.recorder.errorGeneric);
       return;
+    } finally {
+      sendingRef.current = false;
+      setIsSending(false);
     }
 
     await refreshQueueState();
@@ -1308,6 +1340,7 @@ export default function RecorderWorkspace({
                   <div
                     className="progress-track flex-1"
                     role="progressbar"
+                    aria-label="Progreso de reproducción"
                     aria-valuenow={Math.round(playProgress * 100)}
                     aria-valuemin={0}
                     aria-valuemax={100}
@@ -1338,6 +1371,7 @@ export default function RecorderWorkspace({
                 <button
                   type="button"
                   className="btn-primary"
+                  disabled={isSending}
                   onClick={() => void handleSend()}
                 >
                   {STRINGS.recorder.sendBtn}
@@ -1425,6 +1459,9 @@ export default function RecorderWorkspace({
           role="dialog"
           aria-modal="true"
           aria-label={STRINGS.queueSheet.title}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSheetOpen(false);
+          }}
         >
           <div className="sheet-panel">
             <div className="row-between">

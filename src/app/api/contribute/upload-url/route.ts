@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { and, count, eq, isNull } from "drizzle-orm";
 import { getDb } from "@/lib/db";
-import { contributors, inviteLinks, recordings } from "@/lib/schema";
+import { contributors, inviteLinks, prompts, recordings } from "@/lib/schema";
 import { constantTimeEqual } from "@/lib/auth";
 import { checkRateLimit, extractClientIp } from "@/lib/rateLimit";
 import {
@@ -101,6 +101,7 @@ export async function POST(req: NextRequest) {
   const existing = await db
     .select({
       id: recordings.id,
+      contributorId: recordings.contributorId,
       status: recordings.status,
       rawMiKey: recordings.rawMiKey,
     })
@@ -109,6 +110,13 @@ export async function POST(req: NextRequest) {
     .limit(1);
 
   const existingRow = existing[0];
+  if (existingRow && existingRow.contributorId !== parsed.data.contributor_id) {
+    return NextResponse.json(
+      { error: "client_uuid_conflict" },
+      { status: 403, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
   if (
     existingRow &&
     ["verified", "approved", "anonymized", "rejected"].includes(
@@ -151,13 +159,26 @@ export async function POST(req: NextRequest) {
 
   // Registrar estado explícito 'uploading' de forma idempotente si hay metadatos de frase
   if (!existingRow && parsed.data.text_es && parsed.data.text_mi) {
+    const effectivePromptId =
+      parsed.data.source_type === "guided"
+        ? (parsed.data.prompt_id ?? null)
+        : null;
+
+    let promptTextVersion: number | null = null;
+    if (effectivePromptId) {
+      const pRows = await db
+        .select({ textVersion: prompts.textVersion })
+        .from(prompts)
+        .where(eq(prompts.id, effectivePromptId))
+        .limit(1);
+      promptTextVersion = pRows[0]?.textVersion ?? 1;
+    }
+
     await db
       .insert(recordings)
       .values({
-        promptId:
-          parsed.data.source_type === "guided"
-            ? (parsed.data.prompt_id ?? null)
-            : null,
+        promptId: effectivePromptId,
+        promptTextVersion,
         contributorId: parsed.data.contributor_id,
         sourceType: parsed.data.source_type ?? "guided",
         textEs: parsed.data.text_es,

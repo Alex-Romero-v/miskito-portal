@@ -1,9 +1,19 @@
 import { test, expect } from "@playwright/test";
 
 test.describe("Portal Voz Miskito", () => {
-  test("bloquea acceso a /api/admin/recordings sin sesión", async ({ request }) => {
+  test("bloquea acceso a /api/admin/recordings y /api/admin/prompts/[id] sin sesión", async ({
+    request,
+  }) => {
     const res = await request.get("/api/admin/recordings");
     expect(res.status()).toBe(401);
+
+    const patchRes = await request.patch("/api/admin/prompts/u01_001", {
+      data: { text_mi: "Intento sin sesión" },
+    });
+    expect(patchRes.status()).toBe(401);
+
+    const delRes = await request.delete("/api/admin/prompts/u01_001");
+    expect(delRes.status()).toBe(401);
   });
 
   test("devuelve 404 uniforme para token inexistente", async ({ request }) => {
@@ -115,13 +125,14 @@ test.describe("Portal Voz Miskito", () => {
     await expect(page.getByRole("heading", { name: "Exportar" })).toBeVisible();
     await page.getByLabel("Qué grabaciones").selectOption("all");
 
-    // Verificar descarga de manifiesto CSV con metadatos y SHA-256
+    // Verificar descarga de manifiesto CSV con metadatos, SHA-256 y versión de texto
     const csvRes = await page.request.get(
       "/api/admin/export/manifest?format=csv&status=all&limit=all"
     );
     expect(csvRes.status()).toBe(200);
     const csvText = await csvRes.text();
     expect(csvText).toContain("raw_mi_sha256");
+    expect(csvText).toContain("prompt_text_version");
     expect(csvText).toContain("Naksa");
 
     // Interceptar descarga de audios firmados para probar ensamblado de ZIP en navegador
@@ -137,5 +148,64 @@ test.describe("Portal Voz Miskito", () => {
     await page.getByRole("button", { name: "Descargar ZIP" }).click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toMatch(/^voz_miskito_lote_01\.zip$/);
+  });
+
+  test("admin edita vocabulario, conserva grabaciones con versión anterior, desactiva con grabaciones y elimina sin grabaciones", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.goto("/admin/login");
+    await page.getByLabel("Correo electrónico").fill("admin@test.local");
+    await page.getByLabel("Contraseña").fill("test-password-1234567890");
+    await page.getByRole("button", { name: "Entrar" }).click();
+    await expect(page).toHaveURL(/\/admin$/);
+
+    await page.goto("/admin/frases");
+    await expect(page.getByRole("heading", { name: "Frases" })).toBeVisible();
+
+    // 1. Editar frase con grabaciones (u01_001)
+    const rowWithRec = page.locator("li.mini-row", { hasText: "Naksa, ¿nahki sa?" });
+    await rowWithRec.getByRole("button", { name: "Editar" }).click();
+
+    await page.locator("#edit-mi-u01_001").fill("Naksa, ¿nahki sma?");
+    await page.locator("#edit-grammar-u01_001").fill("Saludo con 2a persona singular");
+    await expect(
+      page.getByText("se conservarán y se guardará el texto anterior")
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Guardar" }).click();
+
+    await expect(page.getByRole("status")).toContainText("Frase guardada");
+    await expect(page.getByText("Naksa, ¿nahki sma?")).toBeVisible();
+
+    // Verificar en exportación JSON que la grabación previa conserva su texto v1 y señala v2 + texto anterior
+    const manifestRes = await page.request.get(
+      "/api/admin/export/manifest?format=json&status=all"
+    );
+    expect(manifestRes.status()).toBe(200);
+    const manifest = (await manifestRes.json()) as {
+      items: Array<Record<string, unknown>>;
+    };
+    const rec1 = manifest.items.find((i) => i.prompt_id === "u01_001");
+    expect(rec1).toBeTruthy();
+    expect(rec1?.text_mi).toBe("Naksa, ¿nahki sa?");
+    expect(rec1?.prompt_text_version).toBe(1);
+    expect(rec1?.prompt_current_text_version).toBe(2);
+    expect(rec1?.prompt_text_matches_current).toBe(false);
+    expect(rec1?.prompt_previous_text_mi).toBe("Naksa, ¿nahki sa?");
+    expect(rec1?.prompt_text_changed_at).toBeTruthy();
+
+    // 2. Intentar eliminar frase CON grabaciones -> solo se desactiva, no se borra
+    page.once("dialog", (d) => d.accept());
+    const editedRow = page.locator("li.mini-row", { hasText: "Naksa, ¿nahki sma?" });
+    await editedRow.getByRole("button", { name: "Eliminar" }).click();
+    await expect(page.getByRole("status")).toContainText("se desactivó sin borrarla");
+    await expect(page.getByText("Naksa, ¿nahki sma?")).toBeVisible();
+
+    // 3. Eliminar frase SIN grabaciones (u03_002) -> se elimina de la lista
+    page.once("dialog", (d) => d.accept());
+    const rowWithoutRec = page.locator("li.mini-row", { hasText: "Walhwal, matsip." });
+    await rowWithoutRec.getByRole("button", { name: "Eliminar" }).click();
+    await expect(page.getByRole("status")).toContainText("Frase eliminada");
+    await expect(page.getByText("Walhwal, matsip.")).toHaveCount(0);
   });
 });

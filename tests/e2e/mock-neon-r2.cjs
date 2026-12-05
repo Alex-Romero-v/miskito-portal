@@ -53,8 +53,8 @@ const state = {
       voice_gender: "F",
       consent_given: true,
       consent_at: new Date("2026-12-01T10:00:00Z").toISOString(),
-      created_at: new Date("2026-12-01T10:00:00Z").toISOString(),
-      updated_at: new Date("2026-12-01T10:00:00Z").toISOString(),
+      created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
+      updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
     },
   ],
   prompts: [
@@ -70,6 +70,10 @@ const state = {
       conflict_group_id: null,
       target_takes: 3,
       is_active: true,
+      text_version: 1,
+      previous_text_mi: null,
+      previous_text_es: null,
+      text_updated_at: null,
       created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
       updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
     },
@@ -85,6 +89,10 @@ const state = {
       conflict_group_id: null,
       target_takes: 3,
       is_active: true,
+      text_version: 1,
+      previous_text_mi: null,
+      previous_text_es: null,
+      text_updated_at: null,
       created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
       updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
     },
@@ -100,6 +108,10 @@ const state = {
       conflict_group_id: null,
       target_takes: 1,
       is_active: true,
+      text_version: 1,
+      previous_text_mi: null,
+      previous_text_es: null,
+      text_updated_at: null,
       created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
       updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
     },
@@ -115,6 +127,10 @@ const state = {
       conflict_group_id: null,
       target_takes: 1,
       is_active: true,
+      text_version: 1,
+      previous_text_mi: null,
+      previous_text_es: null,
+      text_updated_at: null,
       created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
       updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
     },
@@ -130,6 +146,10 @@ const state = {
       conflict_group_id: null,
       target_takes: 1,
       is_active: true,
+      text_version: 1,
+      previous_text_mi: null,
+      previous_text_es: null,
+      text_updated_at: null,
       created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
       updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
     },
@@ -145,6 +165,10 @@ const state = {
       conflict_group_id: null,
       target_takes: 1,
       is_active: true,
+      text_version: 1,
+      previous_text_mi: null,
+      previous_text_es: null,
+      text_updated_at: null,
       created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
       updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
     },
@@ -160,14 +184,20 @@ const state = {
       conflict_group_id: null,
       target_takes: 1,
       is_active: true,
+      text_version: 1,
+      previous_text_mi: null,
+      previous_text_es: null,
+      text_updated_at: null,
       created_at: new Date("2026-12-01T00:00:00Z").toISOString(),
       updated_at: new Date("2026-12-01T00:00:00Z").toISOString(),
     },
   ],
+  prompt_revisions: [],
   recordings: [
     {
       id: REC_ID_1,
       prompt_id: "u01_001",
+      prompt_text_version: 1,
       contributor_id: CONTRIB_ID,
       source_type: "guided",
       text_es: "Buenos días, ¿cómo estás?",
@@ -198,6 +228,7 @@ const state = {
     {
       id: REC_ID_2,
       prompt_id: "u01_002",
+      prompt_text_version: 1,
       contributor_id: CONTRIB_ID,
       source_type: "guided",
       text_es: "Estoy bien, gracias.",
@@ -249,11 +280,11 @@ function parseSelectColumns(query) {
   if (cur.trim()) cols.push(cur.trim());
   return cols.map((c) => {
     const asMatch = c.match(/\s+as\s+"?([^"\s]+)"?$/i);
-    if (asMatch) return { expr: c, name: asMatch[1] };
+    if (asMatch) return { expr: c, name: asMatch[1], table: null };
     const dotMatch = c.match(/"([^"]+)"\.?"([^"]+)"$/);
-    if (dotMatch) return { expr: c, name: dotMatch[2] };
+    if (dotMatch) return { expr: c, name: dotMatch[2], table: dotMatch[1] };
     const bare = c.replace(/"/g, "");
-    return { expr: c, name: bare };
+    return { expr: c, name: bare, table: null };
   });
 }
 
@@ -271,19 +302,49 @@ function formatResult(cols, rowObjects) {
   return { rows, fields };
 }
 
+function applyPromptUpdate(query, params) {
+  const setMatch = query.match(/set\s+([\s\S]+?)\s+where\s+/i);
+  const whereMatch = query.match(/where\s+[\s\S]*?\$(\d+)/i);
+  if (!setMatch || !whereMatch) return;
+  const idIdx = Number(whereMatch[1]) - 1;
+  const targetId = params[idIdx];
+  const prompt = state.prompts.find((p) => p.id === targetId);
+  if (!prompt) return;
+
+  const assignments = setMatch[1].split(",");
+  for (const part of assignments) {
+    const m = part.match(/"([^"]+)"\s*=\s*\$(\d+)/);
+    if (!m) continue;
+    const col = m[1];
+    const val = params[Number(m[2]) - 1];
+    prompt[col] = val;
+  }
+}
+
 function handleSql(query, params = []) {
   const q = query.trim();
   const ql = q.toLowerCase();
 
   if (ql.includes('into "rate_limits"')) {
     const key = params[0] || "default";
-    const cur = state.rate_limits.get(key) || 0;
-    const next = cur + 1;
+    const cur = state.rate_limits.get(key) || {
+      count: 0,
+      windowStart: new Date().toISOString(),
+    };
+    const next = { count: cur.count + 1, windowStart: cur.windowStart };
     state.rate_limits.set(key, next);
-    return { rows: [[String(next)]], fields: [{ name: "count" }] };
+    return {
+      rows: [[String(next.count), next.windowStart]],
+      fields: [{ name: "count" }, { name: "window_start" }],
+    };
   }
 
   if (ql.includes('into "audit_log"')) {
+    return { rows: [], fields: [] };
+  }
+
+  if (ql.includes('into "prompt_revisions"')) {
+    state.prompt_revisions.push({ params });
     return { rows: [], fields: [] };
   }
 
@@ -299,7 +360,20 @@ function handleSql(query, params = []) {
     return { rows: [[newId]], fields: [{ name: "id" }] };
   }
 
-  if (ql.includes('into "prompts"') || ql.startsWith('update "prompts"')) {
+  if (ql.includes('into "prompts"')) {
+    return { rows: [], fields: [] };
+  }
+
+  if (ql.startsWith('update "prompts"')) {
+    applyPromptUpdate(q, params);
+    return { rows: [], fields: [] };
+  }
+
+  if (ql.startsWith('delete from "prompts"')) {
+    const targetId = params[0];
+    if (targetId) {
+      state.prompts = state.prompts.filter((p) => p.id !== targetId);
+    }
     return { rows: [], fields: [] };
   }
 
@@ -308,6 +382,15 @@ function handleSql(query, params = []) {
   }
 
   if (ql.startsWith('update "recordings"')) {
+    if (ql.includes('"prompt_text_version"') && params.length >= 2) {
+      const version = Number(params[0]);
+      const pid = params[1];
+      for (const r of state.recordings) {
+        if (r.prompt_id === pid && r.prompt_text_version == null) {
+          r.prompt_text_version = version;
+        }
+      }
+    }
     return { rows: [[REC_ID_1]], fields: [{ name: "id" }] };
   }
 
@@ -326,13 +409,17 @@ function handleSql(query, params = []) {
       } else if (ql.includes('from "contributors"')) {
         row[c.name] = state.contributors.length;
       } else if (ql.includes('from "recordings"')) {
-        if (ql.includes("'verified'"))
+        if (ql.includes('"prompt_id" =') && params[0]) {
+          row[c.name] = state.recordings.filter((r) => r.prompt_id === params[0]).length;
+        } else if (ql.includes("'verified'")) {
           row[c.name] = state.recordings.filter((r) => r.status === "verified").length;
-        else if (ql.includes("'approved'"))
+        } else if (ql.includes("'approved'")) {
           row[c.name] = state.recordings.filter((r) => r.status === "approved").length;
-        else if (ql.includes("'anonymized'"))
+        } else if (ql.includes("'anonymized'")) {
           row[c.name] = state.recordings.filter((r) => r.status === "anonymized").length;
-        else row[c.name] = state.recordings.length;
+        } else {
+          row[c.name] = state.recordings.length;
+        }
       } else {
         row[c.name] = 0;
       }
@@ -342,7 +429,7 @@ function handleSql(query, params = []) {
 
   if (ql.includes("group by") && ql.includes('from "prompts"')) {
     const recCount = (pid) => state.recordings.filter((r) => r.prompt_id === pid).length;
-    // Lista admin de frases: columnas normales + recordings_count (expresión sin alias, por posición)
+    // Lista admin de frases: columnas normales + recordings_count (última columna)
     if (ql.includes('"text_es"')) {
       return formatResult(
         cols,
@@ -352,11 +439,12 @@ function handleSql(query, params = []) {
       );
     }
     // Avance por tema: unit_id, total, grabadas (por posición)
-    const units = [...new Set(state.prompts.map((p) => p.unit_id))];
+    const activePrompts = state.prompts.filter((p) => p.is_active);
+    const units = [...new Set(activePrompts.map((p) => p.unit_id))];
     return formatResult(
       cols,
       units.map((u) => {
-        const ps = state.prompts.filter((p) => p.unit_id === u);
+        const ps = activePrompts.filter((p) => p.unit_id === u);
         return [u, ps.length, ps.filter((p) => recCount(p.id) > 0).length];
       })
     );
@@ -387,6 +475,18 @@ function handleSql(query, params = []) {
   }
 
   if (ql.includes('from "prompts"')) {
+    if (ql.includes('"id" =') && params[0]) {
+      return formatResult(
+        cols,
+        state.prompts.filter((p) => p.id === params[0])
+      );
+    }
+    if (ql.includes('"is_active" =')) {
+      return formatResult(
+        cols,
+        state.prompts.filter((p) => p.is_active)
+      );
+    }
     return formatResult(cols, state.prompts);
   }
 
@@ -396,34 +496,40 @@ function handleSql(query, params = []) {
       const found = state.recordings.filter((r) => r.client_uuid === params[0]);
       return formatResult(cols, found);
     }
-    const joined = state.recordings.map((r) => {
-      const c =
-        state.contributors.find((x) => x.id === r.contributor_id) ||
-        state.contributors[0];
-      const l = state.invite_links[0];
-      const p = state.prompts.find((x) => x.id === r.prompt_id) || state.prompts[0];
-      return {
-        ...r,
-        anon_code: c?.anon_code,
-        alias: c?.alias,
-        dialect_region: c?.dialect_region,
-        voice_gender: c?.voice_gender,
-        unit_id: p?.unit_id,
-        literal_gloss: p?.literal_gloss,
-        grammar_note: p?.grammar_note,
-        invite_link_label: l?.label,
-        invite_link_token: l?.token,
-      };
-    });
     const statusParam = params.find((p) =>
       ["uploading", "received", "verified", "approved", "rejected", "anonymized"].includes(
         p
       )
     );
-    const filtered = statusParam
-      ? joined.filter((r) => r.status === statusParam)
-      : joined;
-    return formatResult(cols, filtered);
+    const filteredRecs = statusParam
+      ? state.recordings.filter((r) => r.status === statusParam)
+      : state.recordings;
+
+    // Resolver columnas respetando tabla de origen (recordings vs prompts)
+    const rows = filteredRecs.map((r) => {
+      const c =
+        state.contributors.find((x) => x.id === r.contributor_id) ||
+        state.contributors[0];
+      const l = state.invite_links[0];
+      const p = state.prompts.find((x) => x.id === r.prompt_id) || null;
+      return cols.map((col) => {
+        if (col.table === "prompts") {
+          return p ? p[col.name] : null;
+        }
+        if (col.table === "contributors") {
+          return c ? c[col.name] : null;
+        }
+        if (col.table === "invite_links") {
+          return l ? l[col.name] : null;
+        }
+        if (col.name in r) return r[col.name];
+        if (p && col.name in p) return p[col.name];
+        if (c && col.name in c) return c[col.name];
+        if (l && col.name in l) return l[col.name];
+        return null;
+      });
+    });
+    return formatResult(cols, rows);
   }
 
   return formatResult(cols, []);

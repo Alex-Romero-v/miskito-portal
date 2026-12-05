@@ -92,12 +92,17 @@ export function startWavFallbackRecorder(
       .webkitAudioContext;
 
   const ctx = new AudioCtx();
+  if (ctx.state === "suspended") {
+    void ctx.resume().catch(() => {});
+  }
   const source = ctx.createMediaStreamSource(stream);
   const processor = ctx.createScriptProcessor(4096, 1, 1);
   const pcmChunks: Int16Array[] = [];
   const targetRate = 16000;
+  let closed = false;
 
   processor.onaudioprocess = (ev) => {
+    if (closed) return;
     const input = ev.inputBuffer.getChannelData(0);
     if (onPeak) {
       let peak = 0;
@@ -114,7 +119,10 @@ export function startWavFallbackRecorder(
   processor.connect(ctx.destination);
 
   const teardown = () => {
+    if (closed) return;
+    closed = true;
     try {
+      processor.onaudioprocess = null;
       processor.disconnect();
       source.disconnect();
       void ctx.close().catch(() => {});
@@ -126,7 +134,9 @@ export function startWavFallbackRecorder(
   return {
     stop: () => {
       teardown();
-      return encodeWavMono16k(pcmChunks, targetRate);
+      const blob = encodeWavMono16k(pcmChunks, targetRate);
+      pcmChunks.length = 0;
+      return blob;
     },
     cancel: () => {
       pcmChunks.length = 0;

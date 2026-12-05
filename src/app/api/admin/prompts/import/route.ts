@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
-import { prompts } from "@/lib/schema";
+import { auditLog, prompts } from "@/lib/schema";
 import { getAdminSession } from "@/lib/auth";
 import { promptRowSchema } from "@/lib/validate";
+
+const MAX_IMPORT_ROWS = 5000;
 
 function parseCsvLine(line: string): string[] {
   const out: string[] = [];
@@ -33,8 +35,9 @@ function parseCsvLine(line: string): string[] {
 }
 
 function parseCsvText(text: string): Record<string, string>[] {
-  const lines = text
-    .replace(/\r\n/g, "\n")
+  // Eliminar BOM UTF-8 si el archivo fue exportado desde Excel / LibreOffice
+  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  const lines = normalized
     .split("\n")
     .filter((l) => l.trim().length > 0);
   if (lines.length < 2) return [];
@@ -79,6 +82,13 @@ export async function POST(req: NextRequest) {
   } catch {
     return NextResponse.json(
       { error: "parse_error" },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  if (rawRows.length > MAX_IMPORT_ROWS) {
+    return NextResponse.json(
+      { error: "too_many_rows", limit: MAX_IMPORT_ROWS },
       { status: 400, headers: { "Cache-Control": "no-store" } }
     );
   }
@@ -153,6 +163,12 @@ export async function POST(req: NextRequest) {
         },
       });
   }
+
+  await db.insert(auditLog).values({
+    adminId: session.adminId,
+    action: "prompts_import",
+    detail: { count: validRows.length },
+  });
 
   return NextResponse.json(
     { imported: validRows.length },

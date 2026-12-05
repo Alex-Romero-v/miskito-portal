@@ -20,6 +20,12 @@ interface ManifestItem {
   filename: string;
   status: string;
   prompt_id: string | null;
+  prompt_text_version: number | null;
+  prompt_current_text_version: number | null;
+  prompt_text_matches_current: boolean | null;
+  prompt_text_changed_at: string | null;
+  prompt_previous_text_mi: string | null;
+  prompt_previous_text_es: string | null;
   unit_id: string | null;
   source_type: string;
   text_es: string;
@@ -64,6 +70,12 @@ const CSV_HEADERS = [
   "client_uuid",
   "status",
   "prompt_id",
+  "prompt_text_version",
+  "prompt_current_text_version",
+  "prompt_text_matches_current",
+  "prompt_text_changed_at",
+  "prompt_previous_text_mi",
+  "prompt_previous_text_es",
   "unit_id",
   "source_type",
   "text_es",
@@ -271,6 +283,12 @@ export default function ExportClient({
           client_uuid: item.client_uuid,
           status: item.status,
           prompt_id: item.prompt_id,
+          prompt_text_version: item.prompt_text_version ?? null,
+          prompt_current_text_version: item.prompt_current_text_version ?? null,
+          prompt_text_matches_current: item.prompt_text_matches_current ?? null,
+          prompt_text_changed_at: item.prompt_text_changed_at ?? null,
+          prompt_previous_text_mi: item.prompt_previous_text_mi ?? null,
+          prompt_previous_text_es: item.prompt_previous_text_es ?? null,
           unit_id: item.unit_id,
           source_type: item.source_type,
           text_es: item.text_es,
@@ -459,7 +477,7 @@ export default function ExportClient({
           Descargar manifiesto JSON
         </a>
         <p className="small-copy mt-2">
-          El ZIP se arma en tu navegador en lotes (máx. 80 audios / 35 MB). Cada lote incluye metadata.json y metadata.csv con SHA-256.
+          El ZIP se arma en tu navegador en lotes (máx. 80 audios / 35 MB). Cada lote incluye metadata.json y metadata.csv con SHA-256 y versión del texto.
         </p>
       </details>
 

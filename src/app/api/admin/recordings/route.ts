@@ -10,7 +10,11 @@ import {
   recordings,
 } from "@/lib/schema";
 import { getAdminSession } from "@/lib/auth";
-import { batchPatchRecordingsSchema } from "@/lib/validate";
+import {
+  batchPatchRecordingsSchema,
+  parseEndDateParam,
+  UUID_REGEX,
+} from "@/lib/validate";
 
 export async function GET(req: NextRequest) {
   const session = await getAdminSession();
@@ -53,19 +57,20 @@ export async function GET(req: NextRequest) {
   if (contributorCode) {
     conditions.push(eq(contributors.anonCode, contributorCode));
   }
-  if (inviteLinkId && /^[0-9a-f-]{36}$/i.test(inviteLinkId)) {
+  if (inviteLinkId && UUID_REGEX.test(inviteLinkId)) {
     conditions.push(eq(contributors.inviteLinkId, inviteLinkId));
   }
   if (fromStr) {
     const d = new Date(fromStr);
     if (!Number.isNaN(d.getTime())) conditions.push(gte(recordings.createdAt, d));
   }
-  if (toStr) {
-    const d = new Date(toStr);
-    if (!Number.isNaN(d.getTime())) conditions.push(lte(recordings.createdAt, d));
+  const toDate = parseEndDateParam(toStr);
+  if (toDate) {
+    conditions.push(lte(recordings.createdAt, toDate));
   }
   if (q) {
-    const pattern = `%${q}%`;
+    const escaped = q.replace(/[%_\\]/g, "\\$&");
+    const pattern = `%${escaped}%`;
     conditions.push(
       or(
         ilike(recordings.textEs, pattern),

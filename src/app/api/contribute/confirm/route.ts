@@ -2,12 +2,20 @@ import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/lib/db";
-import { contributors, inviteLinks, recordings, type StorageProvider } from "@/lib/schema";
+import {
+  contributors,
+  inviteLinks,
+  prompts,
+  recordings,
+  type StorageProvider,
+} from "@/lib/schema";
 import { constantTimeEqual } from "@/lib/auth";
+import { checkRateLimit, extractClientIp } from "@/lib/rateLimit";
 import {
   getActiveStorageProvider,
   getObjectBytes,
   headObject,
+  isTrustedVercelBlobUrl,
 } from "@/lib/storage";
 import {
   confirmRecordingSchema,
@@ -42,6 +50,39 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // Asegurar que raw_mi_key corresponda al client_uuid del envío
+  const keyBaseName = parsed.data.raw_mi_key.split("/").pop() ?? "";
+  if (
+    !keyBaseName
+      .toLowerCase()
+      .startsWith(`${parsed.data.client_uuid.toLowerCase()}.`)
+  ) {
+    return NextResponse.json(
+      { error: "invalid_key" },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  const ip = extractClientIp(req.headers);
+  const rl = await checkRateLimit({
+    scope: "confirm",
+    identifier: `${parsed.data.token}:${ip}`,
+    limit: 40,
+    windowMs: 10 * 60_000,
+  });
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "rate_limited" },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(rl.retryAfterSec),
+        },
+      }
+    );
+  }
+
   const db = getDb();
   const linkRows = await db
     .select()
@@ -68,7 +109,8 @@ export async function POST(req: NextRequest) {
     .where(
       and(
         eq(contributors.id, parsed.data.contributor_id),
-        eq(contributors.inviteLinkId, link.id)
+        eq(contributors.inviteLinkId, link.id),
+        eq(contributors.consentGiven, true)
       )
     )
     .limit(1);
@@ -80,11 +122,13 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // Idempotencia por client_uuid
+  // Idempotencia por client_uuid con verificación de propiedad
   const existingRows = await db
     .select({
       id: recordings.id,
+      contributorId: recordings.contributorId,
       status: recordings.status,
+      rawMiKey: recordings.rawMiKey,
       rawMiUrl: recordings.rawMiUrl,
       storageProvider: recordings.storageProvider,
       sha256Verified: recordings.sha256Verified,
@@ -94,6 +138,13 @@ export async function POST(req: NextRequest) {
     .limit(1);
 
   const existing = existingRows[0];
+  if (existing && existing.contributorId !== parsed.data.contributor_id) {
+    return NextResponse.json(
+      { error: "client_uuid_conflict" },
+      { status: 403, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
   if (
     existing &&
     ["verified", "approved", "anonymized", "rejected"].includes(existing.status)
@@ -109,19 +160,53 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  if (existing?.rawMiKey && existing.rawMiKey !== parsed.data.raw_mi_key) {
+    return NextResponse.json(
+      { error: "invalid_key" },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
   const provider: StorageProvider =
     (existing?.storageProvider as StorageProvider | undefined) ??
     getActiveStorageProvider();
-  const resolvedBlobUrl = parsed.data.raw_mi_url ?? existing?.rawMiUrl ?? null;
+
+  // Priorizar siempre la URL registrada por el servidor en upload-blob;
+  // si viene del cliente, exigir dominio oficial HTTPS de Vercel Blob (anti-SSRF).
+  const candidateBlobUrl = existing?.rawMiUrl ?? parsed.data.raw_mi_url ?? null;
+  if (
+    provider === "vercel_blob" &&
+    candidateBlobUrl &&
+    !isTrustedVercelBlobUrl(candidateBlobUrl)
+  ) {
+    return NextResponse.json(
+      { error: "invalid_blob_url" },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+  const resolvedBlobUrl =
+    provider === "vercel_blob" ? candidateBlobUrl : null;
 
   // Asegurar registro en estado 'received' antes de verificar integridad
   let recordingId = existing?.id;
   if (!recordingId) {
+    const effectivePromptId =
+      parsed.data.source_type === "guided" ? parsed.data.prompt_id : null;
+    let promptTextVersion: number | null = null;
+    if (effectivePromptId) {
+      const pRows = await db
+        .select({ textVersion: prompts.textVersion })
+        .from(prompts)
+        .where(eq(prompts.id, effectivePromptId))
+        .limit(1);
+      promptTextVersion = pRows[0]?.textVersion ?? 1;
+    }
+
     const inserted = await db
       .insert(recordings)
       .values({
-        promptId:
-          parsed.data.source_type === "guided" ? parsed.data.prompt_id : null,
+        promptId: effectivePromptId,
+        promptTextVersion,
         contributorId: parsed.data.contributor_id,
         sourceType: parsed.data.source_type,
         textEs: parsed.data.text_es,

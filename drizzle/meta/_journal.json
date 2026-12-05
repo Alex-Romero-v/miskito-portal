@@ -22,6 +22,13 @@
       "when": 1764892800000,
       "tag": "0002_robust_recordings_and_integrity",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1764936000000,
+      "tag": "0003_prompt_editing_and_revisions",
+      "breakpoints": true
     }
   ]
 }

@@ -1,10 +1,13 @@
 import { z } from "zod";
 import { RECORDING_STATUSES } from "./schema";
+export { patchPromptSchema } from "./promptEdit";
 
 export const MAX_AUDIO_BYTES = 768_000; // 750 KB
 export const MAX_AUDIO_MS = 15_500; // 15 s + tolerancia de 0.5 s
 export const MIN_AUDIO_MS = 300;
 export const SHA256_REGEX = /^[0-9a-f]{64}$/;
+export const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const ALLOWED_AUDIO_MIMES = [
   "audio/webm",
@@ -22,6 +25,21 @@ export function normalizeAudioMime(rawMime: string): string | null {
     return base;
   }
   return null;
+}
+
+/**
+ * Parsea un parámetro de fecha límite superior ("to"): si viene solo como fecha
+ * YYYY-MM-DD, lo ajusta al final del día UTC para no excluir grabaciones de ese día.
+ */
+export function parseEndDateParam(raw: string | null | undefined): Date | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const end = new Date(`${trimmed}T23:59:59.999Z`);
+    return Number.isNaN(end.getTime()) ? null : end;
+  }
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
 export const deviceInfoSchema = z
@@ -55,8 +73,8 @@ export const uploadUrlSchema = z.object({
   sha256: z.string().toLowerCase().regex(SHA256_REGEX).optional(),
   prompt_id: z.string().min(1).max(80).nullable().optional(),
   source_type: z.enum(["guided", "community_submission"]).optional(),
-  text_es: z.string().trim().min(1).max(200).optional(),
-  text_mi: z.string().trim().min(1).max(200).optional(),
+  text_es: z.string().trim().min(1).max(300).optional(),
+  text_mi: z.string().trim().min(1).max(300).optional(),
   device_info: deviceInfoSchema.optional(),
   recorded_at: z.string().datetime().optional(),
 });
@@ -67,8 +85,8 @@ export const confirmRecordingSchema = z.object({
   client_uuid: z.string().uuid(),
   prompt_id: z.string().min(1).max(80).nullable(),
   source_type: z.enum(["guided", "community_submission"]),
-  text_es: z.string().trim().min(1).max(200),
-  text_mi: z.string().trim().min(1).max(200),
+  text_es: z.string().trim().min(1).max(300),
+  text_mi: z.string().trim().min(1).max(300),
   raw_mi_key: z
     .string()
     .regex(/^raw_mi\/\d{4}\/\d{2}\/[0-9a-f-]{36}\.[a-z0-9]{2,4}$/i),
@@ -137,7 +155,9 @@ export const promptRowSchema = z.object({
 });
 
 export function generateAnonCode(): string {
-  const num = Math.floor(100 + Math.random() * 9000);
+  const bytes = new Uint16Array(1);
+  crypto.getRandomValues(bytes);
+  const num = 100 + (bytes[0]! % 9000);
   return `VOZ-${num}`;
 }
 

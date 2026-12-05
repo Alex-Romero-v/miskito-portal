@@ -4,7 +4,7 @@ import { getDb } from "@/lib/db";
 import { auditLog, recordings, type StorageProvider } from "@/lib/schema";
 import { getAdminSession } from "@/lib/auth";
 import { deleteObject } from "@/lib/storage";
-import { purgeRawSchema } from "@/lib/validate";
+import { purgeRawSchema, UUID_REGEX } from "@/lib/validate";
 
 export async function POST(req: NextRequest) {
   const session = await getAdminSession();
@@ -38,7 +38,9 @@ export async function POST(req: NextRequest) {
     includeDeleted = parsed.data.include_deleted;
   } else if (body && typeof body === "object") {
     if ("ids" in body && Array.isArray((body as { ids?: unknown }).ids)) {
-      ids = (body as { ids: string[] }).ids.filter((x) => typeof x === "string");
+      ids = (body as { ids: unknown[] }).ids
+        .filter((x): x is string => typeof x === "string" && UUID_REGEX.test(x))
+        .slice(0, 500);
     }
     if (
       "include_deleted" in body &&

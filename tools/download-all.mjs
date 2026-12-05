@@ -147,9 +147,10 @@ async function fetchAllManifestItems(portalUrl, cookie, opts) {
 }
 
 async function downloadItem(item, audioDir) {
-  const filename =
+  const rawFilename =
     item.filename ||
     `${item.prompt_id || "libre"}_${item.anon_code || "VOZ"}_${String(item.id).slice(0, 8)}.webm`;
+  const filename = path.basename(rawFilename).replace(/[^a-zA-Z0-9._-]+/g, "_") || `${String(item.id).slice(0, 8)}.webm`;
   const targetPath = path.join(audioDir, filename);
   const partPath = `${targetPath}.part`;
 
@@ -245,6 +246,12 @@ async function main() {
     "filename",
     "status",
     "prompt_id",
+    "prompt_text_version",
+    "prompt_current_text_version",
+    "prompt_text_matches_current",
+    "prompt_text_changed_at",
+    "prompt_previous_text_mi",
+    "prompt_previous_text_es",
     "unit_id",
     "source_type",
     "text_es",

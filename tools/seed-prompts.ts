@@ -40,6 +40,7 @@ async function main() {
   const absPath = path.resolve(process.cwd(), fileArg);
   const content = fs.readFileSync(absPath, "utf8");
   const lines = content
+    .replace(/^\uFEFF/, "")
     .replace(/\r\n/g, "\n")
     .split("\n")
     .filter((l) => l.trim().length > 0);

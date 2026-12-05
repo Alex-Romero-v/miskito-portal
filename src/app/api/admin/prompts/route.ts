@@ -28,6 +28,10 @@ export async function GET() {
       conflict_group_id: prompts.conflictGroupId,
       target_takes: prompts.targetTakes,
       is_active: prompts.isActive,
+      text_version: prompts.textVersion,
+      previous_text_mi: prompts.previousTextMi,
+      previous_text_es: prompts.previousTextEs,
+      text_updated_at: prompts.textUpdatedAt,
       recordings_count: sql<number>`count(${recordings.id})::int`,
     })
     .from(prompts)

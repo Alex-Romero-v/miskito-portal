@@ -12,7 +12,13 @@ import {
 } from "@/lib/schema";
 import { getAdminSession } from "@/lib/auth";
 import { buildCsv } from "@/lib/csv";
-import { mimeToExtension, presignGetObject } from "@/lib/storage";
+import { describeRecordingPromptVersion } from "@/lib/promptEdit";
+import {
+  mimeToExtension,
+  presignGetObject,
+  sanitizeFilenameSegment,
+} from "@/lib/storage";
+import { parseEndDateParam, UUID_REGEX } from "@/lib/validate";
 
 const CSV_HEADERS = [
   "id",
@@ -20,6 +26,12 @@ const CSV_HEADERS = [
   "filename",
   "status",
   "prompt_id",
+  "prompt_text_version",
+  "prompt_current_text_version",
+  "prompt_text_matches_current",
+  "prompt_text_changed_at",
+  "prompt_previous_text_mi",
+  "prompt_previous_text_es",
   "unit_id",
   "source_type",
   "text_es",
@@ -98,16 +110,16 @@ export async function GET(req: NextRequest) {
 
   if (unitId) conditions.push(eq(prompts.unitId, unitId));
   if (contributorCode) conditions.push(eq(contributors.anonCode, contributorCode));
-  if (inviteLinkId && /^[0-9a-f-]{36}$/i.test(inviteLinkId)) {
+  if (inviteLinkId && UUID_REGEX.test(inviteLinkId)) {
     conditions.push(eq(contributors.inviteLinkId, inviteLinkId));
   }
   if (fromStr) {
     const d = new Date(fromStr);
     if (!Number.isNaN(d.getTime())) conditions.push(gte(recordings.createdAt, d));
   }
-  if (toStr) {
-    const d = new Date(toStr);
-    if (!Number.isNaN(d.getTime())) conditions.push(lte(recordings.createdAt, d));
+  const toDate = parseEndDateParam(toStr);
+  if (toDate) {
+    conditions.push(lte(recordings.createdAt, toDate));
   }
 
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
@@ -146,10 +158,17 @@ export async function GET(req: NextRequest) {
       id: recordings.id,
       client_uuid: recordings.clientUuid,
       prompt_id: recordings.promptId,
+      prompt_text_version: recordings.promptTextVersion,
       unit_id: prompts.unitId,
       source_type: recordings.sourceType,
       text_es: recordings.textEs,
       text_mi: recordings.textMi,
+      prompt_current_text_es: prompts.textEs,
+      prompt_current_text_mi: prompts.textMi,
+      prompt_current_version: prompts.textVersion,
+      prompt_previous_text_mi: prompts.previousTextMi,
+      prompt_previous_text_es: prompts.previousTextEs,
+      prompt_text_updated_at: prompts.textUpdatedAt,
       literal_gloss: prompts.literalGloss,
       grammar_note: prompts.grammarNote,
       raw_mi_key: recordings.rawMiKey,
@@ -185,7 +204,9 @@ export async function GET(req: NextRequest) {
   const items = await Promise.all(
     rows.map(async (r) => {
       const ext = mimeToExtension(r.raw_mi_mime ?? "audio/webm");
-      const filename = `${r.prompt_id ?? "libre"}_${r.anon_code}_${r.id.slice(0, 8)}.${ext}`;
+      const safePrompt = sanitizeFilenameSegment(r.prompt_id, "libre");
+      const safeAnon = sanitizeFilenameSegment(r.anon_code, "VOZ");
+      const filename = `${safePrompt}_${safeAnon}_${r.id.slice(0, 8)}.${ext}`;
       let url: string | null = null;
       let expiresAt: string | null = null;
       if (r.raw_mi_key) {
@@ -199,12 +220,32 @@ export async function GET(req: NextRequest) {
         expiresAt = signed.expiresAt;
       }
 
+      const versionMeta = describeRecordingPromptVersion(
+        {
+          prompt_id: r.prompt_id,
+          prompt_text_version: r.prompt_text_version,
+          text_mi: r.text_mi,
+          text_es: r.text_es,
+        },
+        r.prompt_id
+          ? {
+              text_mi: r.prompt_current_text_mi,
+              text_es: r.prompt_current_text_es,
+              text_version: r.prompt_current_version,
+              previous_text_mi: r.prompt_previous_text_mi,
+              previous_text_es: r.prompt_previous_text_es,
+              text_updated_at: r.prompt_text_updated_at,
+            }
+          : null
+      );
+
       return {
         id: r.id,
         client_uuid: r.client_uuid,
         filename,
         status: r.status,
         prompt_id: r.prompt_id,
+        ...versionMeta,
         unit_id: r.unit_id,
         source_type: r.source_type,
         text_es: r.text_es,

@@ -24,10 +24,10 @@ export default function LinksClient() {
   const [createdUrl, setCreatedUrl] = useState<string | null>(null);
   const [qrSvg, setQrSvg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const copyLink = async (token: string, id: string) => {
-    const url = `${window.location.origin}/grabar/${token}`;
+  const copyText = async (url: string, id: string) => {
     try {
       await navigator.clipboard.writeText(url);
       setCopiedId(id);
@@ -35,6 +35,11 @@ export default function LinksClient() {
     } catch {
       window.prompt("Copia el enlace:", url);
     }
+  };
+
+  const copyLink = async (token: string, id: string) => {
+    const url = `${window.location.origin}/grabar/${token}`;
+    await copyText(url, id);
   };
 
   const loadLinks = useCallback(async () => {
@@ -51,32 +56,39 @@ export default function LinksClient() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!label.trim()) return;
+    if (!label.trim() || creating) return;
     setErrorMsg(null);
+    setCreating(true);
 
-    const res = await fetch("/api/admin/links", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        label: label.trim(),
-        expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
-        max_contributors: maxContributors ? Number(maxContributors) : null,
-        max_recordings: maxRecordings ? Number(maxRecordings) : null,
-      }),
-    });
+    try {
+      const res = await fetch("/api/admin/links", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          label: label.trim(),
+          expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
+          max_contributors: maxContributors ? Number(maxContributors) : null,
+          max_recordings: maxRecordings ? Number(maxRecordings) : null,
+        }),
+      });
 
-    if (res.ok) {
-      const data = (await res.json()) as { item: InviteLinkRow };
-      const fullUrl = `${window.location.origin}/grabar/${data.item.token}`;
-      setCreatedUrl(fullUrl);
-      setQrSvg(generateSimpleQrSvg(fullUrl, 160));
-      setLabel("");
-      setExpiresAt("");
-      setMaxContributors("");
-      setMaxRecordings("");
-      await loadLinks();
-    } else {
-      setErrorMsg("No se pudo crear el enlace. Revisa los datos.");
+      if (res.ok) {
+        const data = (await res.json()) as { item: InviteLinkRow };
+        const fullUrl = `${window.location.origin}/grabar/${data.item.token}`;
+        setCreatedUrl(fullUrl);
+        setQrSvg(generateSimpleQrSvg(fullUrl, 160));
+        setLabel("");
+        setExpiresAt("");
+        setMaxContributors("");
+        setMaxRecordings("");
+        await loadLinks();
+      } else {
+        setErrorMsg("No se pudo crear el enlace. Revisa los datos.");
+      }
+    } catch {
+      setErrorMsg("Error de red al crear el enlace.");
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -89,6 +101,8 @@ export default function LinksClient() {
     });
     if (res.ok) {
       await loadLinks();
+    } else {
+      setErrorMsg("No se pudo revocar el enlace.");
     }
   };
 
@@ -113,8 +127,12 @@ export default function LinksClient() {
             onChange={(e) => setLabel(e.target.value)}
             placeholder="Ej. Taller comunitario"
           />
-          <button type="submit" className="btn-primary" disabled={!label.trim()}>
-            Crear
+          <button
+            type="submit"
+            className="btn-primary"
+            disabled={!label.trim() || creating}
+          >
+            {creating ? "Creando…" : "Crear"}
           </button>
         </div>
 
@@ -187,9 +205,9 @@ export default function LinksClient() {
           <button
             type="button"
             className="btn-primary btn-full mt-2"
-            onClick={() => void navigator.clipboard?.writeText(createdUrl)}
+            onClick={() => void copyText(createdUrl, "created")}
           >
-            Copiar enlace
+            {copiedId === "created" ? "Copiado ✓" : "Copiar enlace"}
           </button>
           {qrSvg && (
             <details className="fold mt-2">

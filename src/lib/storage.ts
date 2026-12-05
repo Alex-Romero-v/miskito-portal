@@ -13,6 +13,38 @@ export function getActiveStorageProvider(): StorageProvider {
   return detectStorageProvider();
 }
 
+/**
+ * Valida que una URL de Vercel Blob pertenezca exclusivamente a dominios
+ * oficiales HTTPS de Vercel Blob para evitar SSRF y filtración del token.
+ */
+export function isTrustedVercelBlobUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === "blob.vercel-storage.com" ||
+      host.endsWith(".blob.vercel-storage.com")
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sanea un segmento de nombre de archivo (p. ej. prompt_id o anon_code)
+ * para prevenir path traversal / Zip Slip al construir rutas de exportación.
+ */
+export function sanitizeFilenameSegment(raw: string | null | undefined, fallback = "item"): string {
+  const cleaned = (raw ?? "")
+    .replace(/[^a-zA-Z0-9._-]+/g, "_")
+    .replace(/\.{2,}/g, "_")
+    .replace(/^[_.-]+|[_.-]+$/g, "")
+    .slice(0, 64);
+  return cleaned || fallback;
+}
+
 function getR2Client(): { client: AwsClient; bucket: string; endpoint: string } {
   const env = getStorageEnv("r2");
   if (env.provider !== "r2") {
@@ -69,6 +101,7 @@ export function mimeToExtension(mime: string): string {
       return "mp3";
     case "audio/wav":
     case "audio/x-wav":
+    case "audio/wave":
       return "wav";
     default:
       return "bin";
@@ -192,6 +225,9 @@ export async function putVercelBlobObject(params: {
   }
 
   const data = (await res.json()) as { url: string; pathname: string };
+  if (!isTrustedVercelBlobUrl(data.url)) {
+    throw new Error("Respuesta inesperada de Vercel Blob (URL fuera de dominio confiable)");
+  }
   return { url: data.url, pathname: data.pathname };
 }
 
@@ -205,8 +241,8 @@ export async function presignGetObject(params: {
   const provider = params.provider ?? getActiveStorageProvider();
 
   if (provider === "vercel_blob") {
-    if (!params.blobUrl) {
-      throw new Error("Falta raw_mi_url para objeto en Vercel Blob");
+    if (!params.blobUrl || !isTrustedVercelBlobUrl(params.blobUrl)) {
+      throw new Error("URL de Vercel Blob faltante o no confiable");
     }
     return {
       url: params.blobUrl,
@@ -243,7 +279,7 @@ export async function headObject(
     if (env.provider !== "vercel_blob") {
       throw new Error("Se esperaba proveedor vercel_blob");
     }
-    if (!opts?.blobUrl) {
+    if (!opts?.blobUrl || !isTrustedVercelBlobUrl(opts.blobUrl)) {
       return { exists: false, contentLength: null, contentType: null };
     }
     const res = await fetch(opts.blobUrl, {
@@ -294,8 +330,8 @@ export async function getObjectBytes(
     if (env.provider !== "vercel_blob") {
       throw new Error("Se esperaba proveedor vercel_blob");
     }
-    if (!opts?.blobUrl) {
-      throw new Error("Falta raw_mi_url para descargar desde Vercel Blob");
+    if (!opts?.blobUrl || !isTrustedVercelBlobUrl(opts.blobUrl)) {
+      throw new Error("URL de Vercel Blob faltante o no confiable");
     }
     const res = await fetch(opts.blobUrl, {
       method: "GET",
@@ -327,7 +363,7 @@ export async function deleteObject(
     if (env.provider !== "vercel_blob") {
       throw new Error("Se esperaba proveedor vercel_blob");
     }
-    if (!opts?.blobUrl) return;
+    if (!opts?.blobUrl || !isTrustedVercelBlobUrl(opts.blobUrl)) return;
     const res = await fetch(`${VERCEL_BLOB_API_BASE}/delete`, {
       method: "POST",
       headers: {

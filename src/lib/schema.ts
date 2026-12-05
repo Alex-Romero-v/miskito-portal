@@ -108,6 +108,10 @@ export const prompts = pgTable(
     conflictGroupId: text("conflict_group_id"),
     targetTakes: integer("target_takes").notNull().default(1),
     isActive: boolean("is_active").notNull().default(true),
+    textVersion: integer("text_version").notNull().default(1),
+    previousTextMi: text("previous_text_mi"),
+    previousTextEs: text("previous_text_es"),
+    textUpdatedAt: timestamp("text_updated_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -115,7 +119,34 @@ export const prompts = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (table) => [check("chk_prompts_target_takes", sql`${table.targetTakes} > 0`)]
+  (table) => [
+    check("chk_prompts_target_takes", sql`${table.targetTakes} > 0`),
+    check("chk_prompts_text_version", sql`${table.textVersion} >= 1`),
+  ]
+);
+
+export const promptRevisions = pgTable(
+  "prompt_revisions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    promptId: text("prompt_id")
+      .notNull()
+      .references(() => prompts.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    previousTextMi: text("previous_text_mi").notNull(),
+    previousTextEs: text("previous_text_es").notNull(),
+    newTextMi: text("new_text_mi").notNull(),
+    newTextEs: text("new_text_es").notNull(),
+    changedBy: uuid("changed_by").references(() => admins.id, {
+      onDelete: "set null",
+    }),
+    changedAt: timestamp("changed_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_prompt_revisions_prompt").on(table.promptId, table.changedAt),
+  ]
 );
 
 export const recordings = pgTable(
@@ -125,6 +156,7 @@ export const recordings = pgTable(
     promptId: text("prompt_id").references(() => prompts.id, {
       onDelete: "set null",
     }),
+    promptTextVersion: integer("prompt_text_version"),
     contributorId: uuid("contributor_id")
       .notNull()
       .references(() => contributors.id),
